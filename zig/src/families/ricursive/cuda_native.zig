@@ -14,6 +14,9 @@ pub const formats: []const []const u8 = &.{"modelopt-nvfp4"};
 pub const default_context: i64 = 32768;
 pub const max_segments: u32 = 1;
 pub const prompt_rows: u32 = be.prompt_rows;
+/// The one-GB10 family keeps Ripple's default; the following registry family takes --tp 2.
+pub const ranks: u32 = 1;
+pub const ranks_refusal = "this CUDA family has no tensor-parallel ranks: serve without --tp and --rank";
 /// A kept state is the caches through its position and nothing past it (no draft head reads a token on).
 pub const snap_lookahead: u32 = 0;
 pub const takes_drafter = false;

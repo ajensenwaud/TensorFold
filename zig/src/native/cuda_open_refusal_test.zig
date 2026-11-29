@@ -39,3 +39,15 @@ test "cuda.open refuses each flag a registered family does not serve, with that 
     };
     try std.testing.expect(refused >= cuda.registry.len); // every family refuses at least one of these flags
 }
+
+test "Ripple's default keeps its one-GPU family and --tp 2 selects the two-GB10 family" {
+    const one = @import("ricursive_cuda").native;
+    const two = @import("ricursive_tp2").native;
+    inline for (cuda.registry, 0..) |F, i| {
+        if (F == one) {
+            try std.testing.expect(takes(i, .{ .dir = "d", .model_type = "ricursive" }));
+            try std.testing.expect(!takes(i, .{ .dir = "d", .model_type = "ricursive", .tp = 2 }));
+        }
+        if (F == two) try std.testing.expect(takes(i, .{ .dir = "d", .model_type = "ricursive", .tp = 2 }));
+    }
+}
