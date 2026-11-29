@@ -3,7 +3,7 @@ const std = @import("std");
 const cuda = @import("cuda");
 const fwd = @import("tp2_forward.zig");
 
-const hd = @import("config.zig").head_dim;
+const hd = @import("ricursive_cuda").config.head_dim;
 
 /// A rank's copies by the id rank 0 gave them (no policy here: rank 0's lanes decide).
 pub const States = struct {

@@ -2,7 +2,7 @@
 const std = @import("std");
 const cuda = @import("cuda");
 const core = @import("core");
-const config = @import("config.zig");
+const config = @import("ricursive_cuda").config;
 
 const Weight = cuda.exl3.Weight;
 const mul1_magic: u32 = 0x83DCD12D;

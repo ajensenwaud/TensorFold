@@ -1,6 +1,6 @@
 //! Ripple (model_type ricursive) on two GB10s (sm_121, --tp 2): an ExLlamaV3 pack cut over both ranks.
 const std = @import("std");
-pub const config = @import("config.zig");
+pub const config = @import("ricursive_cuda").config;
 pub const kernels = @import("tp2_kernels.zig");
 pub const weights = @import("tp2_weights.zig");
 pub const forward = @import("tp2_forward.zig");
