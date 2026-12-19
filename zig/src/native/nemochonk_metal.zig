@@ -6,6 +6,7 @@ const metallib_mod = @import("nemochonk_metallib");
 const api = @import("engine_api");
 const tf = @import("tensorfold");
 const lanes = tf.lanes;
+const pixtral = @import("nemochonk_pixels.zig");
 
 const M = family.backend.Metal;
 const A = std.mem.Allocator;
@@ -55,12 +56,9 @@ const Host = struct {
     vis_max_size: u32 = 1540,
     vis_max_tokens: u32 = 4096,
 
-    const vis_patch: u32 = 14;
+    const vis_patch: u32 = pixtral.patch;
     const vis_merge: u32 = 2;
     const vis_step: u32 = vis_patch * vis_merge;
-    const vis_patch_width: usize = 3 * vis_patch * vis_patch;
-    const clip_mean = [3]f32{ 0.48145466, 0.4578275, 0.40821073 };
-    const clip_std = [3]f32{ 0.26862954, 0.26130258, 0.27577711 };
 
     fn roundUpStep(n: u32) u32 {
         return ((n + vis_step - 1) / vis_step) * vis_step;
@@ -109,14 +107,7 @@ const Host = struct {
             if (mh * mw > cap) return error.ImageTokensExceeded;
         }
         const total_tok = mh * mw;
-        const resized = try pic.resample.resize(a, .torch, .of(rgb.pixels, rgb.width, rgb.height), size[1], size[0]);
-        defer a.free(resized);
-        const lut = pic.normalize.table(.fused, 1.0 / 255.0, clip_mean, clip_std);
-        const pixels = try a.alloc(f32, @as(usize, gh) * gw * vis_patch_width);
-        for (0..gh) |py| for (0..gw) |px| for (0..3) |ch| for (0..vis_patch) |y| for (0..vis_patch) |x| {
-            const v = resized[((py * vis_patch + y) * size[1] + px * vis_patch + x) * 3 + ch];
-            pixels[(py * gw + px) * vis_patch_width + (ch * vis_patch + y) * vis_patch + x] = lut[ch][v];
-        };
+        const pixels = try pixtral.prepare(a, rgb.pixels, rgb.width, rgb.height, size[1], size[0]);
         const pieces = try a.alloc(api.Piece, mh);
         const brk = try a.dupe(u32, &.{h.vis_markers[1]});
         const end = try a.dupe(u32, &.{h.vis_markers[2]});
@@ -443,6 +434,10 @@ fn words(_: ?*anyopaque, err: anyerror) ?[]const u8 {
         error.ImageTokensExceeded => "NemoChonk vision: total image tokens exceed --vision-image-tokens",
         else => null,
     };
+}
+
+test {
+    _ = pixtral;
 }
 
 test "nemochonk metal refusal accepts --drafter while still refusing unsupported flags" {
