@@ -33,7 +33,7 @@ pub fn problem(err: anyerror) ?[]const u8 {
     return picture.decoderProblem(err);
 }
 
-fn roundEven(value: f64) f64 {
+pub fn roundEven(value: f64) f64 {
     const lower = @floor(value);
     const tail = value - lower;
     return lower + @as(f64, if (tail > 0.5 or (tail == 0.5 and @mod(lower, 2) != 0)) 1 else 0);

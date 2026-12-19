@@ -73,8 +73,10 @@ const Host = struct {
         const long = @max(h, w);
         if (long > longest_edge) {
             const ratio = @as(f64, @floatFromInt(long)) / @as(f64, @floatFromInt(longest_edge));
-            h = @max(1, @as(u32, @intFromFloat(@floor(@as(f64, @floatFromInt(h)) / ratio))));
-            w = @max(1, @as(u32, @intFromFloat(@floor(@as(f64, @floatFromInt(w)) / ratio))));
+            // mistral-common rounds scaled pixels to nearest even before padding to the merge grid.
+            const roundEven = tf.picture.patches.roundEven;
+            h = @max(1, @as(u32, @intFromFloat(roundEven(@as(f64, @floatFromInt(h)) / ratio))));
+            w = @max(1, @as(u32, @intFromFloat(roundEven(@as(f64, @floatFromInt(w)) / ratio))));
         }
         return .{ roundUpStep(h), roundUpStep(w) };
     }
@@ -449,6 +451,16 @@ test "nemochonk metal refusal accepts --drafter while still refusing unsupported
     const t = std.testing;
     try t.expectEqual(@as(?[]const u8, null), refusal(.{ .dir = "m", .drafter = "df2" }));
     try t.expect(refusal(.{ .dir = "m", .tp = 2 }) != null);
+}
+
+test "nemochonk pixtralTargetSize matches mistral-common across a merge boundary" {
+    const size = Host.pixtralTargetSize;
+    try std.testing.expectEqual([2]u32{ 868, 1540 }, try size(1080, 1920, 1540));
+    try std.testing.expectEqual([2]u32{ 896, 1540 }, try size(1083, 1920, 1540));
+    try std.testing.expectEqual([2]u32{ 1540, 896 }, try size(1920, 1083, 1540));
+    // 868.5 ties to 868, not 869.
+    try std.testing.expectEqual([2]u32{ 868, 1540 }, try size(1737, 3080, 1540));
+    try std.testing.expectEqual([2]u32{ 28, 1540 }, try size(1, 3080, 1540));
 }
 
 test "nemochonk pixtralTargetSize rounds to merge step and clamps longest edge" {
