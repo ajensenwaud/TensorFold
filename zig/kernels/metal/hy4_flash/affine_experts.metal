@@ -96,6 +96,14 @@ kernel void tf_hy4_clipped_swiglu(
     out[at] = bfloat(a * value);
 }
 
+// The tensor units write a prompt's expert rows in bf16; the weighted sum reads fp32.
+kernel void tf_hy4_widen_experts(
+    const device bfloat *rows [[buffer(0)]],
+    device float *out [[buffer(1)]],
+    uint at [[thread_position_in_grid]]) {
+    out[at] = float(rows[at]);
+}
+
 // All expert contributions remain FP32 until the weighted latent sum is ready for the next projection.
 kernel void tf_hy4_routed_sum(
     const device float *parts [[buffer(0)]],

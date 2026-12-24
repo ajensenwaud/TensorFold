@@ -114,6 +114,14 @@ const Rig = struct {
 };
 
 test "Hy4 EXL3 experts of mixed widths match the float64 decode, a row the same alone or in a prompt" {
+    return parity(.{ 6, 8, 5, 7 }, 30, false); // 3, 4, 2.5 and 3.5 bits; past one launch of 24 rows
+}
+
+test "Hy4 EXL3 experts of a long prompt match the float64 decode on the tensor units" {
+    return parity(.{ 6, 8, 5, 4 }, 150, true);
+}
+
+fn parity(widths: [4]usize, comptime most: u32, grouped: bool) !void {
     const pool = mtl.objc.Pool.push();
     defer pool.pop();
     const device = mtl.Device.init() catch return error.SkipZigTest;
@@ -128,7 +136,6 @@ test "Hy4 EXL3 experts of mixed widths match the float64 decode, a row the same 
 
     const list = try a.alloc(exl3.Expert, count);
     const plain = try a.alloc([3][]f64, count);
-    const widths = [_]usize{ 6, 8, 5, 7 }; // 3, 4, 2.5 and 3.5 bits
     for (list, plain, 0..) |*e, *p, i| {
         e.* = .{
             .gate = try matrix(a, rng, width, inner, widths[i % 4]),
@@ -137,7 +144,6 @@ test "Hy4 EXL3 experts of mixed widths match the float64 decode, a row the same 
         };
         p.* = .{ try decode(a, e.gate), try decode(a, e.up), try decode(a, e.down) };
     }
-    const most = 30; // past one launch of 24 rows
     var rig: Rig = .{
         .device = device,
         .queue = try device.queue(),
@@ -147,6 +153,8 @@ test "Hy4 EXL3 experts of mixed widths match the float64 decode, a row the same 
     };
     defer rig.queue.deinit();
     defer rig.kernels.deinit();
+    try std.testing.expectEqual(grouped, rig.weights.grouped);
+    if (grouped and rig.kernels.units == null) return error.SkipZigTest;
 
     var x: [most * width]u16 = undefined;
     for (&x) |*v| v.* = bf(rng.float(f32) * 2 - 1);
@@ -189,6 +197,7 @@ test "Hy4 EXL3 experts of mixed widths match the float64 decode, a row the same 
         std.debug.print("worst {d} of {d}\n", .{ worst, size });
         return error.TooFar;
     }
+    if (grouped) return;
     for ([_]usize{ 0, 7, 23, 24, most - 1 }) |r| {
         const lone = try rig.run(&own, x[r * width ..][0..width], ids[r * picks ..][0..picks], 1);
         try std.testing.expectEqualSlices(u32, @ptrCast(got[r * picks * width ..][0 .. picks * width]), @ptrCast(lone));

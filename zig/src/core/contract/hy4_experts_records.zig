@@ -6,9 +6,13 @@ fn portable(comptime name: []const u8, m1: u32, m2: u32) M {
     return .{ .name = "hy4 affine_experts " ++ name, .threads = 128, .tg_memory = 0, .m1 = m1, .m2 = m2 };
 }
 
-/// metal_exl3_experts.Kernels.window's SwiGLU: a thread a value in groups of 256.
+/// metal_exl3_experts.Kernels' SwiGLU and widening: a thread a value in groups of 256.
 fn act(comptime label: []const u8) M {
     return .{ .name = "hy4 affine_experts " ++ label ++ "tf_hy4_clipped_swiglu", .threads = 256, .tg_memory = 0, .m1 = 1024, .m2 = 1024 };
+}
+
+fn widen(comptime label: []const u8) M {
+    return .{ .name = "hy4 affine_experts " ++ label ++ "tf_hy4_widen_experts", .threads = 256, .tg_memory = 0, .m1 = 1024, .m2 = 1024 };
 }
 
 // every pipeline the loader builds; Hy4's rows a job launch only the 32-row GLU and scatter gathers
@@ -41,6 +45,8 @@ pub const records = [_]M{
     act(""),
     act("glu-silu-unrounded "),
     act("glu-nan-clipped "),
+    widen(""),
+    widen("widen-through-half "),
 } ++ units("q4") ++ units("q8") ++ [_]M{
     .{ .name = "hy4 units affine_mm q4 map-ignored-glu tf_affine_gather_glu_32", .threads = 128, .tg_memory = 9728, .offline = false },
     .{ .name = "hy4 units affine_mm q8 mlx-sigmoid tf_affine_gather_glu_32", .threads = 128, .tg_memory = 9728, .offline = false },
