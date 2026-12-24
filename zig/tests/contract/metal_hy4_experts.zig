@@ -5,6 +5,7 @@ const contract = @import("contract");
 const h = @import("metal_hy4.zig");
 const mmx = @import("metal_hy4_experts_mm.zig");
 const ix = @import("metal_hy4_experts_index.zig");
+const act = @import("metal_hy4_experts_act.zig");
 const g = contract.gates;
 
 // --- the planted faults; each is also a gate-5 launch named "hy4 [units ]<stem> [qN ]<label> <function>" ----------
@@ -65,6 +66,7 @@ pub const Suite = struct {
     kernels: *std.ArrayList(g.Kernel),
     projs: h.fl.List(mmx.Proj) = .{},
     indexes: h.fl.List(ix.Index) = .{},
+    acts: h.fl.List(act.Act) = .{},
 
     pub fn collect(s: *Suite, only: ?[]const u8) !void {
         const parsed = try h.text(s.a);
@@ -73,6 +75,7 @@ pub const Suite = struct {
         const w = mmx.Widths.of(t);
         const mla = h.hy.mla_weights;
         const cols: ix.Split = .{ .q = t.q_lora_rank, .kv = mla.absorbed_stride, .value = mla.value_width, .heads = .{ t.num_attention_heads, t.swa_num_attention_heads } };
+        try act.collect(&s.acts, s.a, s.device, s.queue, s.kernels, t, only);
         var buf: [200]u8 = undefined;
         for (regs) |r| {
             const base = switch (r) {
@@ -92,6 +95,7 @@ pub const Suite = struct {
     pub fn deinit(s: *Suite) void {
         s.projs.deinit(s.a);
         s.indexes.deinit(s.a);
+        s.acts.deinit(s.a);
     }
 };
 
@@ -102,6 +106,7 @@ fn label(name: []const u8, head: []const u8, fun: []const u8) []const u8 {
 /// Gate 5's texts for this group's launches (each loader's library, or a control's edit of it); null for others'.
 pub fn limitsText(a: std.mem.Allocator, device: mtl.Device, name: []const u8) !?h.fl.Texts {
     const fun = name[std.mem.lastIndexOfScalar(u8, name, ' ').? + 1 ..];
+    if (try act.limitsText(a, name)) |t| return t;
     const portable = "hy4 affine_experts ";
     const units_mm = "hy4 units affine_mm ";
     const units_index = "hy4 units tensor_dispatch ";

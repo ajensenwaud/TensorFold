@@ -111,7 +111,7 @@ pub const Model = struct {
         const t = host.config.value.text_config;
         var common = try dense.Kernels.loadForModel(a, device, t, host.bits);
         errdefer common.deinit();
-        var route = try routed.Kernels.loadForModel(a, device, t, host.bits);
+        var route = try routed.Kernels.loadForModel(a, device, t, host.bits, host.experts);
         errdefer route.deinit();
         var mem = try memory.Kernels.load(device);
         errdefer mem.deinit();
@@ -260,7 +260,7 @@ pub const Frame = struct {
         const inner = @max(t.moe_intermediate_size * t.n_shared_experts, t.intermediate_size);
         var common = try dense.Scratch.initForModel(a, device, largest, inner, key_stride, rows, model.common.tensors != null);
         errdefer common.deinit();
-        var route = try routed.Scratch.initForModel(a, device, t, rows, model.routed.tensors != null);
+        var route = try routed.Scratch.initForModel(a, device, t, rows, model.routed.path());
         errdefer route.deinit();
         var ix = try index.Scratch.init(a, device, rows);
         errdefer ix.deinit();
