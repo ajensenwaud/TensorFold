@@ -1,11 +1,10 @@
 
-// Hy4-flash's routed EXL3 experts, each decoded once for up to four slots that picked it (after exl3_fast_common.metal).
+// Hy4-flash's routed EXL3 experts, each decoded once for up to four slots (after exl3_fast_common.metal).
 struct Hy4ShareJob { uint slots[4]; uint expert, count; };
 struct Hy4SharePlan { uint slots, experts, inner_blocks, width_blocks; };
 struct Hy4ShareShape { uint k, n; };
 
-// A window's picks into jobs, a thread a slot, and the two launches they need: [32-column blocks, jobs, 1] for gate and
-// up, then for down. Every fourth slot of an expert, from its first, decodes for itself and the next three.
+// A window's picks into jobs, a thread a slot: every fourth slot of an expert decodes for itself and the next three.
 [[kernel, max_total_threads_per_threadgroup(384)]] void tf_hy4_expert_jobs(
     const device uint *picks [[buffer(0)]],
     device uint *jobs [[buffer(1)]],
@@ -56,8 +55,7 @@ struct Hy4ShareShape { uint k, n; };
   }
 }
 
-// C 16-column tiles of an expert, from the block's `first`, against R slots' rotated inputs. Each slot keeps the chains
-// and the reduction of tf_exl3_fast_routed_narrow32, so its bits do not depend on who shares.
+// C tiles of an expert against R slots' inputs, summed as tf_exl3_fast_routed_narrow32 does whoever shares.
 template <uint H, uint R, uint C>
 inline void hy4_share_tiles(const device half *x, const device uchar *base, ulong ks, ulong ns, uint k_dim,
                             const thread uint (&slots)[4], uint first, uint b0, uint b1, uint lane, uint sg, threadgroup float *parts) {

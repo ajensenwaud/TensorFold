@@ -199,7 +199,7 @@ kernel void tf_hy4_recall_screened(
     device float *row = scores + ulong(r) * a.score_groups;
     const device float *top = tops + ulong(r) * ((a.score_groups + 31) / 32);
     const device bfloat *q = query + ulong(r) * 2048, *w = head_weights + ulong(r) * 16;
-    // |q . k| <= |q||k|: 256 roundings of 2^-24 cover either score's sums, and the last winner and a rival may each be off
+    // |q . k| <= |q||k|: 256 roundings of 2^-24 cover a score's sums; the last winner and a rival may each be off
     float size = 0.0f;
     for (uint head = simd * 2; head < simd * 2 + 2; ++head) {
         float4 v;
