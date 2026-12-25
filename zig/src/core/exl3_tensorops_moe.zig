@@ -339,7 +339,6 @@ fn encodeRot(p: *const Pipelines, e: mtl.ComputeEncoder, x: x3.View, descriptors
     e.setBuffer(p.x_rot, 0, 4);
     e.setValue(RotArgs{ .slots = 0, .picks = picks, .per_slot_x = per_slot_x, .k = k, .x_stride = x_stride, .tile_m = height, .pad = 0 }, 5);
     e.dispatchIndirect(p.plan_buf, rotIndOffset(h), .{ .width = 128 });
-    e.barrier();
 }
 
 fn encodeGemms(p: *const Pipelines, e: mtl.ComputeEncoder, descriptors: x3.View, y: x3.View, k: u32, n: u32, x_rot_rows: u32) void {
@@ -423,6 +422,7 @@ pub fn encodeProjectionWithPlan(
     if (p.mode != .twosum) encodeRot(p, e, x, descriptors, picks_n, k, x_stride, per_slot_x, 16);
     encodeRot(p, e, x, descriptors, picks_n, k, x_stride, per_slot_x, 32);
     if (p.mode != .twosum) encodeRot(p, e, x, descriptors, picks_n, k, x_stride, per_slot_x, 64);
+    e.barrier(); // each height rotates its own tiles
     encodeGemms(p, e, descriptors, y, k, n, max_tiles * 32);
 }
 

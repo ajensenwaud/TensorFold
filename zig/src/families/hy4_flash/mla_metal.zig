@@ -45,8 +45,11 @@ pub const Nax = struct {
 
     /// Whether `rows` rows' lists go to the tensor units: a verify window's keep the kernels a lone row takes.
     fn takesLists(self: Nax, rows: u32) bool {
-        return self.lists != null and rows >= 16;
+        return self.lists != null and rows > most_listed;
     }
+
+    /// Rows whose lists stay on the row kernels.
+    pub const most_listed = 15;
 
     fn attendLists(self: Nax, e: mtl.ComputeEncoder, b: Attention.Buffers, shape: attention.Shape) void {
         e.setPipeline(self.lists.?);
@@ -364,7 +367,8 @@ pub fn forward(project: Projections, attend: Attention, e: mtl.ComputeEncoder, b
         rest.slots = rowsPast(b.attention.slots, k * shape.key_stride * 4);
         rest.counts = rowsPast(b.attention.counts, k * 4);
         rest.output = rowsPast(b.attention.output, k * shape.heads * weights.latent * 2);
-        try attend.attend(e, rest, try attention.Shape.init(shape.rows - k, shape.heads, shape.key_stride));
+        const after = try attention.Shape.init(shape.rows - k, shape.heads, shape.key_stride);
+        if (n.takesLists(after.rows)) n.attendLists(e, rest, after) else try attend.attend(e, rest, after);
     } else if (project.nax) |n| if (b.attention.ranges) |r| {
         n.flash(e, b.attention, r, shape);
     } else if (n.takesLists(shape.rows)) {

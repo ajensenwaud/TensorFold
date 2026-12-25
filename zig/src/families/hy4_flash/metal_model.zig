@@ -251,6 +251,8 @@ pub const Frame = struct {
     common: dense.Scratch,
     routed: routed.Scratch,
     memory: []memory.Scratch,
+    /// The next pass's lookup rows, read while this one runs (stageAhead); takeAhead swaps the two.
+    spare: []memory.Scratch,
     /// The indexer's rows; the caller stages their first position with `index.stage` before a pass with index caches.
     index: index.Scratch,
 
@@ -263,7 +265,8 @@ pub const Frame = struct {
             needed += @intFromBool(b.memory != null);
             if (b.attention.heads > largest.heads) largest = &b.attention;
         }
-        const memories = try a.alloc(memory.Scratch, needed);
+        // one allocation, the pass's half first
+        const memories = try a.alloc(memory.Scratch, 2 * needed);
         errdefer a.free(memories);
         var made: usize = 0;
         errdefer for (memories[0..made]) |*m| m.deinit();
@@ -272,7 +275,8 @@ pub const Frame = struct {
             made += 1;
         }
         const inner = @max(t.moe_intermediate_size * t.n_shared_experts, t.intermediate_size);
-        var common = try dense.Scratch.initForModel(a, device, largest, inner, key_stride, rows, model.common.tensors != null);
+        const listed = if (model.common.projections.nax) |n| n.lists != null else false;
+        var common = try dense.Scratch.initForModel(a, device, largest, inner, key_stride, rows, model.common.tensors != null, if (listed) @min(rows, @import("mla_metal.zig").Nax.most_listed) else rows);
         errdefer common.deinit();
         var route = try routed.Scratch.initForModel(a, device, t, rows, model.routed.path());
         errdefer route.deinit();
@@ -288,7 +292,8 @@ pub const Frame = struct {
             .logits = try b.rows(rows, t.vocab_size),
             .common = common,
             .routed = route,
-            .memory = memories,
+            .memory = memories[0..needed],
+            .spare = memories[needed..],
             .index = ix,
         };
         out.own = b;
@@ -299,30 +304,54 @@ pub const Frame = struct {
         self.common.deinit();
         self.routed.deinit();
         self.index.deinit();
-        for (self.memory) |*m| m.deinit();
-        self.own.a.free(self.memory);
+        for ([_][]memory.Scratch{ self.memory, self.spare }) |half| for (half) |*m| m.deinit();
+        const both = if (@intFromPtr(self.memory.ptr) < @intFromPtr(self.spare.ptr)) self.memory.ptr else self.spare.ptr;
+        self.own.a.free(both[0 .. self.memory.len + self.spare.len]);
         self.own.clear();
         self.* = undefined;
     }
 
     /// Call after this frame's previous command buffer completes. History windows are newest token first.
     pub fn stage(self: *Frame, model: *const Model, tokens: []const u32, windows: []const [engram.order]u32, media: []const u32) !void {
+        for (tokens, windows) |token, w| if (w[0] != token) return error.BadHy4Token;
+        try self.putIds(model, tokens);
         self.rows = 0;
-        if (tokens.len == 0 or tokens.len > self.capacity or tokens.len != windows.len or tokens.len != media.len)
-            return error.BadHy4MetalFrame;
+        try self.lookup(self.memory, model, windows, media);
+        self.rows = @intCast(tokens.len);
+    }
+
+    /// The next pass's lookup rows into the spare buffers; this pass may still be running.
+    pub fn stageAhead(self: *Frame, model: *const Model, windows: []const [engram.order]u32, media: []const u32) !void {
+        try self.lookup(self.spare, model, windows, media);
+    }
+
+    /// `stage` for the rows stageAhead read, after the previous pass completed.
+    pub fn takeAhead(self: *Frame, model: *const Model, tokens: []const u32) !void {
+        try self.putIds(model, tokens);
+        std.mem.swap([]memory.Scratch, &self.memory, &self.spare);
+    }
+
+    fn putIds(self: *Frame, model: *const Model, tokens: []const u32) !void {
+        self.rows = 0;
+        if (tokens.len == 0 or tokens.len > self.capacity) return error.BadHy4MetalFrame;
         const vocab = model.host.config.value.text_config.vocab_size;
         const ids = self.ids.buffer.slice(u32, tokens.len * ihc.streams);
         for (tokens, 0..) |token, row| {
-            if (token >= vocab or windows[row][0] != token) return error.BadHy4Token;
+            if (token >= vocab) return error.BadHy4Token;
             @memset(ids[row * ihc.streams ..][0..ihc.streams], token);
         }
+        self.rows = @intCast(tokens.len);
+    }
+
+    fn lookup(self: *const Frame, into: []memory.Scratch, model: *const Model, windows: []const [engram.order]u32, media: []const u32) !void {
+        if (windows.len == 0 or windows.len > self.capacity or windows.len != media.len) return error.BadHy4MetalFrame;
         // each layer's table reads wait on the disk, so they wait together
         var jobs: [8]Lookup = undefined;
         var threads: [8]?std.Thread = @splat(null);
         var n: usize = 0;
         for (model.blocks) |*b| if (b.memory) |*m| {
             if (n == jobs.len) return error.BadHy4MetalFrame;
-            jobs[n] = .{ .scratch = &self.memory[n], .layer = m, .windows = windows, .media = media };
+            jobs[n] = .{ .scratch = &into[n], .layer = m, .windows = windows, .media = media };
             n += 1;
         };
         for (jobs[0..n], threads[0..n], 0..) |*job, *thread, i| {
@@ -331,6 +360,5 @@ pub const Frame = struct {
         }
         for (threads[0..n]) |thread| if (thread) |x| x.join();
         for (jobs[0..n]) |job| try job.result;
-        self.rows = @intCast(tokens.len);
     }
 };

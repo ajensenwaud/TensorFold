@@ -8,6 +8,11 @@ pub const slots: u32 = 16384;
 /// Rows moved to the front when it fills: enough to rewind most of a reply, few enough that the copy never overlaps.
 const kept: u32 = slots / 2 - 1024;
 
+comptime {
+    // a full buffer keeps under kept + 512 rows, and they start past the end of where they go
+    if (slots - serve.prompt_rows - (kept + 511) < kept + 511) @compileError("the move to the front overlaps");
+}
+
 pub fn capacity(stream: u32) u32 {
     return @min(stream, slots);
 }
