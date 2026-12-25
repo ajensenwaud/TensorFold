@@ -84,7 +84,7 @@ const bucket_bytes = max_tiles * @sizeOf(Tile);
 /// Bucket index order; h5 is last because the even widths came first.
 const halves_list = [6]u32{ 4, 6, 8, 10, 12, 5 };
 
-fn bucketIndOffset(height: usize, bucket: usize) usize {
+pub fn bucketIndOffset(height: usize, bucket: usize) usize {
     return ind_off + (height * 6 + bucket) * 4 * 4;
 }
 
@@ -309,15 +309,15 @@ fn flatView(p: *const Pipelines, height: usize) x3.View {
     return planView(p, flat_off + height * bucket_bytes);
 }
 
-fn orderView(p: *const Pipelines) x3.View {
+pub fn orderView(p: *const Pipelines) x3.View {
     return planView(p, order_off);
 }
 
-fn bucketView(p: *const Pipelines, height: usize, bucket: usize) x3.View {
+pub fn bucketView(p: *const Pipelines, height: usize, bucket: usize) x3.View {
     return planView(p, bucketOffset(height, bucket));
 }
 
-fn encodePlan(p: *const Pipelines, e: mtl.ComputeEncoder, descriptors: x3.View, picks: x3.View, slots: u32, experts: u32, k: u32, n: u32, tile_m: u32) void {
+pub fn encodePlan(p: *const Pipelines, e: mtl.ComputeEncoder, descriptors: x3.View, picks: x3.View, slots: u32, experts: u32, k: u32, n: u32, tile_m: u32) void {
     e.setPipeline(p.plan);
     e.setBuffer(picks.buffer, picks.offset, 0);
     e.setBuffer(descriptors.buffer, descriptors.offset, 1);
@@ -327,7 +327,7 @@ fn encodePlan(p: *const Pipelines, e: mtl.ComputeEncoder, descriptors: x3.View, 
     e.barrier();
 }
 
-fn encodeRot(p: *const Pipelines, e: mtl.ComputeEncoder, x: x3.View, descriptors: x3.View, picks: u32, k: u32, x_stride: u64, per_slot_x: u32, height: u32) void {
+pub fn encodeRot(p: *const Pipelines, e: mtl.ComputeEncoder, x: x3.View, descriptors: x3.View, picks: u32, k: u32, x_stride: u64, per_slot_x: u32, height: u32) void {
     const h = heightClass(height);
     e.setPipeline(p.rot_in);
     e.setBuffer(x.buffer, x.offset, 0);

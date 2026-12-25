@@ -27,6 +27,9 @@ fn depth(_: c.Shape) usize {
     return dot_depth + head_depth;
 }
 
+/// Closed groups at 1M positions.
+pub const most_groups = 1 << 18;
+
 /// The rows' positions for a shape: consecutive, the last at 4 n + 3 (its own group the n-th, closed n).
 pub fn lastPosition(shape: c.Shape) usize {
     return 4 * shape.n + 3;
@@ -50,7 +53,9 @@ pub const Scores = struct {
     keys: []u16 = &.{},
     hw: []u16 = &.{},
     rows: []recall.Row = &.{},
-    /// The score rows before the launch, restored before every run: an entry the kernel skips keeps its value.
+    /// Groups past these many repeat them, so a row holds ties; 0: none do.
+    repeated: usize = 0,
+    /// The score rows (on the units, then each 32 groups' best) before the launch: an entry it skips keeps its value.
     old: []f32 = &.{},
     allow: []f64 = &.{},
     ins: [4]rig_.Ref = undefined,
@@ -115,7 +120,7 @@ pub const Scores = struct {
     }
 
     pub fn prepare(t: *Scores, shape: c.Shape, fill: g.Fill, seed: u64) !bool {
-        if (shape.rows == 0 or shape.k != H * W or shape.n < ix.budget or shape.n > 65536 or 4 * shape.n + 4 < shape.rows) return false;
+        if (shape.rows == 0 or shape.k != H * W or shape.n < ix.budget or shape.n > most_groups or 4 * shape.n + 4 < shape.rows) return false;
         t.rig.reset();
         t.free();
         t.shape = shape;
@@ -123,7 +128,7 @@ pub const Scores = struct {
         const R = shape.rows;
         t.first = lastPosition(shape) + 1 - R;
         // the score rows' stride (the engine's capacity / 4) past the last row's closed groups
-        t.stride = @min(shape.n + 3, 65536);
+        t.stride = @min(shape.n + 3, most_groups);
         const groups = std.mem.alignForward(usize, shape.n + 2, 32); // the tensor units read whole blocks of 32
         var prng = std.Random.DefaultPrng.init(seed);
         const rng = prng.random();
@@ -131,14 +136,15 @@ pub const Scores = struct {
         t.keys = try t.a.alloc(u16, groups * W);
         t.hw = try t.a.alloc(u16, R * H);
         t.rows = try t.a.alloc(recall.Row, R);
-        t.old = try t.a.alloc(f32, R * t.stride);
-        t.allow = try t.a.alloc(f64, R * t.stride);
+        t.old = try t.a.alloc(f32, R * (t.stride + t.blocks()));
+        t.allow = try t.a.alloc(f64, t.old.len);
         for (t.rows, 0..) |*row, r| row.* = .{ .group_base = 0, .token = @intCast(t.first + r) };
         for (t.old) |*v| v.* = -40 - rng.float(f32) * 20;
         for (t.hw) |*v| v.* = c.toBf16((rng.float(f32) * 2 - 1) * 2);
         if (fill == .stress) t.stress(rng) else {
             for (t.q) |*v| v.* = c.toBf16(rng.float(f32) * 2 - 1);
             for (t.keys) |*v| v.* = c.toBf16((rng.float(f32) * 2 - 1) * 2);
+            if (t.repeated > 0) for (t.repeated..groups) |k| @memcpy(t.keys[k * W ..][0..W], t.keys[k % t.repeated * W ..][0..W]);
         }
         if (fill == .nonfinite and R >= 4) {
             const a = R - 4;
@@ -191,6 +197,7 @@ pub const Scores = struct {
         e.setBuffer(t.out.buf, t.out.off, 4);
         e.setValue(recall.Shape{ .rows = @intCast(R), .score_groups = @intCast(t.stride), .group_budget = ix.budget }, 5);
         e.setValue(recall.head_scale, 6);
+        if (t.v.units) e.setBuffer(t.out.buf, t.out.off + R * t.stride * 4, 7);
         // as metal_index.zig: four groups a threadgroup up to the last row's closed groups, a row of them per row
         const last = t.first + R - 1;
         if (t.v.units) e.dispatchGroups(mtl.Size.of((last / 4 + 31) / 32, (R + 15) / 16, 1), mtl.Size.of(128, 1, 1)) else e.dispatchGroups(mtl.Size.of((last / 4 + 3) / 4, R, 1), mtl.Size.of(128, 1, 1));
@@ -198,7 +205,28 @@ pub const Scores = struct {
     }
 
     pub fn count(t: *Scores) usize {
-        return t.shape.rows * t.stride;
+        return t.old.len;
+    }
+
+    /// Blocks of 32 groups whose best the units also write, a row.
+    fn blocks(t: *const Scores) usize {
+        return if (t.v.units) (t.stride + 31) / 32 else 0;
+    }
+
+    /// Each block's best of `all`'s scores after them (a NaN's block keeps +Inf), its allowance its groups' largest.
+    fn best(t: *const Scores, all: []f64, allow: ?[]f64) void {
+        const B = t.blocks();
+        for (0..t.shape.rows) |r| for (0..B) |b| {
+            const at = t.shape.rows * t.stride + r * B + b;
+            all[at] = t.old[at];
+            if (allow) |x| x[at] = 0;
+            if (!t.scores(r) or b * 32 >= t.closed(r)) continue;
+            all[at] = -std.math.inf(f64);
+            for (r * t.stride + b * 32..r * t.stride + @min(b * 32 + 32, t.closed(r))) |i| {
+                all[at] = if (std.math.isNan(all[i])) std.math.inf(f64) else @max(all[at], all[i]);
+                if (allow) |x| x[at] = @max(x[at], x[i]);
+            }
+        };
     }
 
     fn relu(x: f64) f64 {
@@ -265,6 +293,7 @@ pub const Scores = struct {
         const n = contract.reference_threads.count(contract.reference_threads.maximum, R);
         for (jobs[0..n], 0..) |*j, i| j.* = .{ .t = t, .want = want, .lo = R * i / n, .hi = R * (i + 1) / n };
         contract.reference_threads.run(Job, jobs[0..n], .normal);
+        t.best(want, t.allow);
     }
 
     pub fn bounds(t: *Scores, _: []const f64, _: []const f64, allow: []f64) !void {
@@ -276,5 +305,6 @@ pub const Scores = struct {
             const i = r * t.stride + gi;
             out[i] = if (!t.scores(r) or gi >= t.closed(r)) t.old[i] else t.one(r, gi, order, acc)[0];
         };
+        t.best(out, null);
     }
 };

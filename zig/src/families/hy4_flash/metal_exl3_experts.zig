@@ -118,26 +118,59 @@ pub const Scratch = struct {
             .work = try owner.alloc(try fast.moeScratchBytes(width, inner, slots)),
             .ids = try owner.alloc(2 * slots * 4),
             .from = try owner.alloc(2 * slots * 4),
-            .pairs = try owner.alloc(2 * whole * @max(inner, width) * 2),
+            .pairs = try owner.alloc(2 * whole * inner * 2),
             .plan = try owner.alloc(launches_at + lists * 6 * 4),
         };
     }
 };
 
 /// expert_tiles.metal's lists: gate, up and down, each at 3 and at 4 bits.
-const lists = 6;
-const most_slots = 384;
+pub const lists = 6;
+pub const most_slots = 384;
+pub const Tile = units.Tile;
 const tiles_at = most_slots * 4;
-const list_bytes = most_slots * @sizeOf(units.Tile);
+const list_bytes = most_slots * @sizeOf(Tile);
 const launches_at = tiles_at + lists * list_bytes;
 
 pub const Call = struct { rows: u32, picks: u32, width: u32, inner: u32, limit: f32 };
 
+/// The tensor units' tiles, and the down projection's at 3 and 4 bits: an expert's output stays fp32 until the sum.
+pub const Tensors = struct {
+    core: units.Pipelines,
+    down: [2]mtl.Pipeline,
+
+    pub fn load(device: mtl.Device) !Tensors {
+        var core = try units.Pipelines.load(device);
+        errdefer core.deinit();
+        var narrow = try mtl.Pipeline.init(device, core.lib, "tf_exl3_to_moe_h6_bm16_f32", false);
+        errdefer narrow.deinit();
+        return .{ .core = core, .down = .{ narrow, try mtl.Pipeline.init(device, core.lib, "tf_exl3_to_moe_h8_bm16_f32", false) } };
+    }
+
+    pub fn deinit(self: *Tensors) void {
+        for (self.down) |p| p.deinit();
+        self.core.deinit();
+    }
+
+    /// One list of tiles through its kernel, into the side's output.
+    pub fn product(u: *const Tensors, e: mtl.ComputeEncoder, side: Side, wide: usize, l: Listed) void {
+        e.setPipeline(if (side.down) u.down[wide] else u.core.gemm[1 + wide][0]);
+        for ([_]View{ side.experts, l.tiles, l.order, .{ .buffer = u.core.x_rot }, side.y }, 0..) |b, i| e.setBuffer(b.buffer, b.offset, i);
+        e.setValue(units.GemmArgs{ .k = side.k, .n = side.n, .y_stride = side.n, .x_rot_rows = units.max_tiles * 32 }, 5);
+        e.dispatchIndirect(l.launches.buffer, l.launches.offset, mtl.Size.of(128, 1, 1));
+    }
+};
+
+/// A list of tiles, the slots they index and the launch that covers it.
+pub const Listed = struct { tiles: View, order: View, launches: View };
+
+/// One projection of a pass; down reads a slot's activations and writes fp32, the others a row's input and bf16.
+pub const Side = struct { list: usize, experts: View, x: View, y: View, k: u32, n: u32, down: bool = false };
+
 pub const Kernels = struct {
     fast: fast.Pipelines,
     act: mtl.Pipeline,
-    widen: mtl.Pipeline,
-    units: ?units.Pipelines,
+    units: ?Tensors,
     tiles: mtl.Pipeline,
 
     pub fn load(device: mtl.Device) !Kernels {
@@ -147,19 +180,16 @@ pub const Kernels = struct {
         defer lib.deinit();
         var act = try mtl.Pipeline.init(device, lib, "tf_hy4_clipped_swiglu", false);
         errdefer act.deinit();
-        var widen = try mtl.Pipeline.init(device, lib, "tf_hy4_widen_experts", false);
-        errdefer widen.deinit();
         const planning = try mtl.Library.fromSource(device, sources.hy4_flash_expert_tiles, mtl.CompileOptions.mlx());
         defer planning.deinit();
         var tiles = try mtl.Pipeline.init(device, planning, "tf_hy4_expert_tiles", false);
         errdefer tiles.deinit();
-        return .{ .fast = pipes, .act = act, .widen = widen, .tiles = tiles, .units = if (device.tensorUnits()) try units.Pipelines.load(device) else null };
+        return .{ .fast = pipes, .act = act, .tiles = tiles, .units = if (device.tensorUnits()) try Tensors.load(device) else null };
     }
 
     pub fn deinit(self: *Kernels) void {
         self.fast.deinit();
         self.act.deinit();
-        self.widen.deinit();
         self.tiles.deinit();
         if (self.units) |*u| u.deinit();
     }
@@ -187,63 +217,58 @@ pub const Kernels = struct {
 
     const Views = struct { x: View, picks: View, act: View, out: View };
 
-    /// A prompt chunk in one launch: each expert decodes once for all of its rows.
-    fn prompt(self: *const Kernels, u: *const units.Pipelines, e: mtl.ComputeEncoder, w: Weights, s: Scratch, v: Views, c: Call) !void {
-        const slots = c.rows * c.picks;
-        const pairs: View = .{ .buffer = s.pairs };
-        const ups = past(pairs, @as(usize, slots) * c.inner * 2);
-        units.encodeProjectionWithPlan(u, e, w.gates(), v.picks, v.x, pairs, c.rows, w.count, c.picks, c.width, c.inner, c.width, 0, tile, false);
-        units.encodeProjectionWithPlan(u, e, w.ups(), v.picks, v.x, ups, c.rows, w.count, c.picks, c.width, c.inner, c.width, 0, tile, w.paired);
-        self.activate(e, pairs, ups, v.act, slots, c);
-        units.encodeProjectionWithPlan(u, e, .{ .buffer = w.down }, v.picks, v.act, pairs, c.rows, w.count, c.picks, c.inner, c.width, c.inner, 1, tile, false);
-        self.widened(e, pairs, v.out, @as(usize, slots) * c.width);
+    fn all(w: Weights, s: Scratch, v: Views, slots: usize, c: Call) [3]Side {
+        const gates: View = .{ .buffer = s.pairs };
+        return .{
+            .{ .list = 0, .experts = w.gates(), .x = v.x, .y = gates, .k = c.width, .n = c.inner },
+            .{ .list = 2, .experts = w.ups(), .x = v.x, .y = past(gates, slots * c.inner * 2), .k = c.width, .n = c.inner },
+            .{ .list = 4, .experts = .{ .buffer = w.down }, .x = v.act, .y = v.out, .k = c.inner, .n = c.width, .down = true },
+        };
     }
 
-    fn widened(self: *const Kernels, e: mtl.ComputeEncoder, from: View, to: View, n: usize) void {
-        e.setPipeline(self.widen);
-        e.setBuffer(from.buffer, from.offset, 0);
-        e.setBuffer(to.buffer, to.offset, 1);
-        e.dispatchThreads(mtl.Size.of(n, 1, 1), mtl.Size.of(256, 1, 1));
-        e.barrier();
+    /// A prompt chunk in one launch: each expert decodes once for every 16 of its rows.
+    fn prompt(self: *const Kernels, u: *const Tensors, e: mtl.ComputeEncoder, w: Weights, s: Scratch, v: Views, c: Call) void {
+        const slots = c.rows * c.picks;
+        const sides = all(w, s, v, slots, c);
+        for (sides, 0..) |side, i| {
+            if (i == 2) self.activate(e, sides[0].y, sides[1].y, v.act, slots, c);
+            if (i != 1 or !w.paired) units.encodePlan(&u.core, e, side.experts, v.picks, slots, w.count, side.k, side.n, tile);
+            units.encodeRot(&u.core, e, side.x, side.experts, c.picks, side.k, side.k, @intFromBool(side.down), tile);
+            e.barrier();
+            for (0..2) |wide| u.product(e, side, wide, .{ .tiles = units.bucketView(&u.core, 0, 1 + wide), .order = units.orderView(&u.core), .launches = .{ .buffer = u.core.plan_buf, .offset = units.bucketIndOffset(0, 1 + wide) } });
+            e.barrier();
+        }
     }
 
     /// A reply's rows through the prompt's tiles, planned for a few hundred slots at most.
-    fn small(self: *const Kernels, u: *const units.Pipelines, e: mtl.ComputeEncoder, w: Weights, s: Scratch, v: Views, c: Call, rows: u32) void {
+    fn small(self: *const Kernels, u: *const Tensors, e: mtl.ComputeEncoder, w: Weights, s: Scratch, v: Views, c: Call, rows: u32) void {
         const slots = @as(usize, rows) * c.picks;
-        const pairs: View = .{ .buffer = s.pairs };
-        const ups = past(pairs, slots * c.inner * 2);
+        const plan: View = .{ .buffer = s.plan };
         e.setPipeline(self.tiles);
-        for ([_]View{ v.picks, w.gates(), .{ .buffer = w.down }, .{ .buffer = s.plan }, .{ .buffer = s.plan, .offset = tiles_at }, .{ .buffer = s.plan, .offset = launches_at } }, 0..) |b, i| e.setBuffer(b.buffer, b.offset, i);
+        for ([_]View{ v.picks, w.gates(), .{ .buffer = w.down }, plan, past(plan, tiles_at), past(plan, launches_at) }, 0..) |b, i| e.setBuffer(b.buffer, b.offset, i);
         e.setValue([4]u32{ @intCast(slots), w.count, c.inner / 128, c.width / 128 }, 6);
         e.dispatchGroups(mtl.Size.of(1, 1, 1), mtl.Size.of(most_slots, 1, 1));
         e.barrier();
-        const gate: Side = .{ .list = 0, .experts = w.gates(), .x = v.x, .y = pairs, .k = c.width, .n = c.inner };
-        const up: Side = .{ .list = 2, .experts = w.ups(), .x = v.x, .y = ups, .k = c.width, .n = c.inner };
-        const down: Side = .{ .list = 4, .experts = .{ .buffer = w.down }, .x = v.act, .y = pairs, .k = c.inner, .n = c.width, .by_slot = true };
-        sides(u, e, s, &.{ gate, up }, c.picks);
-        self.activate(e, pairs, ups, v.act, slots, c);
-        sides(u, e, s, &.{down}, c.picks);
-        self.widened(e, pairs, v.out, slots * c.width);
+        const sides = all(w, s, v, slots, c);
+        tiled(u, e, plan, sides[0..2], c.picks);
+        self.activate(e, sides[0].y, sides[1].y, v.act, slots, c);
+        tiled(u, e, plan, sides[2..], c.picks);
     }
 
-    /// One projection of a window: its two lists, and whether its inputs are a row's or a slot's.
-    const Side = struct { list: usize, experts: View, x: View, y: View, k: u32, n: u32, by_slot: bool = false };
-
-    fn sides(u: *const units.Pipelines, e: mtl.ComputeEncoder, s: Scratch, all: []const Side, picks: u32) void {
+    fn tiled(u: *const Tensors, e: mtl.ComputeEncoder, plan: View, sides: []const Side, picks: u32) void {
         for ([_]bool{ true, false }) |rotate| {
-            for (all) |side| for (0..2) |wide| {
+            for (sides) |side| for (0..2) |wide| {
                 const l = side.list + wide;
-                const listed: View = .{ .buffer = s.plan, .offset = tiles_at + l * list_bytes };
-                if (rotate) {
-                    e.setPipeline(u.rot_in);
-                    for ([_]View{ side.x, side.experts, listed, .{ .buffer = s.plan }, .{ .buffer = u.x_rot } }, 0..) |b, i| e.setBuffer(b.buffer, b.offset, i);
-                    e.setValue(units.RotArgs{ .slots = 0, .picks = picks, .per_slot_x = @intFromBool(side.by_slot), .k = side.k, .x_stride = side.k, .tile_m = tile, .pad = 0 }, 5);
-                } else {
-                    e.setPipeline(u.gemm[1 + wide][0]);
-                    for ([_]View{ side.experts, listed, .{ .buffer = s.plan }, .{ .buffer = u.x_rot }, side.y }, 0..) |b, i| e.setBuffer(b.buffer, b.offset, i);
-                    e.setValue(units.GemmArgs{ .k = side.k, .n = side.n, .y_stride = side.n, .x_rot_rows = units.max_tiles * 32 }, 5);
+                const at = past(plan, launches_at + l * 24);
+                const listed: Listed = .{ .tiles = past(plan, tiles_at + l * list_bytes), .order = plan, .launches = past(at, 12) };
+                if (!rotate) {
+                    u.product(e, side, wide, listed);
+                    continue;
                 }
-                e.dispatchIndirect(s.plan, launches_at + l * 24 + @as(usize, if (rotate) 0 else 12), mtl.Size.of(128, 1, 1));
+                e.setPipeline(u.core.rot_in);
+                for ([_]View{ side.x, side.experts, listed.tiles, plan, .{ .buffer = u.core.x_rot } }, 0..) |b, i| e.setBuffer(b.buffer, b.offset, i);
+                e.setValue(units.RotArgs{ .slots = 0, .picks = picks, .per_slot_x = @intFromBool(side.down), .k = side.k, .x_stride = side.k, .tile_m = tile, .pad = 0 }, 5);
+                e.dispatchIndirect(at.buffer, at.offset, mtl.Size.of(128, 1, 1));
             };
             e.barrier();
         }

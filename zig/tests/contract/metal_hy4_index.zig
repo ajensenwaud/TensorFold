@@ -8,7 +8,7 @@ const h = @import("metal_hy4.zig");
 const pool = @import("metal_hy4_index_groups.zig");
 const score = @import("metal_hy4_index_scores.zig");
 const recall = @import("metal_hy4_index_recall.zig");
-const rescore = @import("metal_hy4_index_rescore.zig");
+const screened = @import("metal_hy4_index_screened.zig");
 
 const c = contract.spec;
 const g = contract.gates;
@@ -42,7 +42,7 @@ pub const controls = [_]Control{
     .{ .word = "head15", .src = .recall, .function = "tf_hy4_group_scores", .edit = .{ .kernel = "hy4_group_score", .from = "head < 16", .to = "head < 15" }, .drops = "the last index head dropped", .gate = .shapes },
     .{ .word = "signed-zero", .src = .recall, .function = "tf_hy4_recall_groups", .edit = .{ .kernel = "hy4_order", .from = "x + 0.0f", .to = "x" }, .drops = "no + 0.0f in its order: -0 below +0, a negative NaN below -inf", .gate = .nonfinite },
     .{ .word = "own-token", .src = .recall, .function = "tf_hy4_recall_groups", .edit = .{ .kernel = "tf_hy4_recall_groups", .from = "position % 4 + 1", .to = "position % 4" }, .drops = "the row's own token dropped", .gate = .shapes },
-    .{ .word = "no-margin", .src = .recall, .function = "tf_hy4_rescore_groups", .edit = .{ .kernel = "tf_hy4_rescore_groups", .from = "(512.0f / 16777216.0f)", .to = "0.0f" }, .drops = "a near-tie dropped with the losers", .gate = .shapes },
+    .{ .word = "no-margin", .src = .recall, .function = "tf_hy4_recall_screened", .edit = .{ .kernel = "tf_hy4_recall_screened", .from = "(512.0f / 16777216.0f)", .to = "0.0f" }, .drops = "a near-tie dropped with the losers", .gate = .shapes },
     .{ .word = "half-heads", .src = .units, .function = "tf_hy4_group_scores_nax", .edit = .{ .kernel = "tf_hy4_group_scores_nax", .from = "float(w[home.y + 8])", .to = "float(w[home.y])" }, .drops = "heads 8 to 15 take heads 0 to 7's weights", .gate = .shapes },
 };
 
@@ -283,7 +283,7 @@ pub const Suite = struct {
     groups: fl.List(pool.Groups) = .{},
     scores: fl.List(score.Scores) = .{},
     recalls: fl.List(recall.Recall) = .{},
-    rescores: fl.List(rescore.Rescore) = .{},
+    screens: fl.List(screened.Screened) = .{},
 
     pub fn collect(s: *Suite, only: ?[]const u8) !void {
         const parsed = try h.text(s.a);
@@ -301,7 +301,7 @@ pub const Suite = struct {
             if (fl.wanted(only, score.Scores.base(nan_dot, &buf))) try s.scores.add(s.a, s.kernels, try score.Scores.init(s.a, s.device, s.queue, nan_dot, null));
         }
         if (fl.wanted(only, recall.Recall.base)) try s.recalls.add(s.a, s.kernels, try recall.Recall.init(s.a, s.device, s.queue, null));
-        if (fl.wanted(only, rescore.Rescore.base)) try s.rescores.add(s.a, s.kernels, try rescore.Rescore.init(s.a, s.device, s.queue, null));
+        if (fl.wanted(only, screened.Screened.base)) try s.screens.add(s.a, s.kernels, try screened.Screened.init(s.a, s.device, s.queue, null));
         if (fl.wanted(only, score.Scores.unit_base)) try s.scores.add(s.a, s.kernels, try score.Scores.initUnits(s.a, s.device, s.queue, null));
         for (controls) |f| {
             const stem = baseName(f.src, f.function, "", &buf);
@@ -315,8 +315,8 @@ pub const Suite = struct {
                 try s.scores.add(s.a, s.kernels, try score.Scores.init(s.a, s.device, s.queue, false, f));
             } else if (f.src == .units) {
                 try s.scores.add(s.a, s.kernels, try score.Scores.initUnits(s.a, s.device, s.queue, f));
-            } else if (std.mem.eql(u8, f.function, "tf_hy4_rescore_groups")) {
-                try s.rescores.add(s.a, s.kernels, try rescore.Rescore.init(s.a, s.device, s.queue, f));
+            } else if (std.mem.eql(u8, f.function, "tf_hy4_recall_screened")) {
+                try s.screens.add(s.a, s.kernels, try screened.Screened.init(s.a, s.device, s.queue, f));
             } else try s.recalls.add(s.a, s.kernels, try recall.Recall.init(s.a, s.device, s.queue, f));
         }
     }
@@ -325,7 +325,7 @@ pub const Suite = struct {
         s.groups.deinit(s.a);
         s.scores.deinit(s.a);
         s.recalls.deinit(s.a);
-        s.rescores.deinit(s.a);
+        s.screens.deinit(s.a);
     }
 };
 

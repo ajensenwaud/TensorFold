@@ -139,16 +139,14 @@ inline uint tf_exl3_to_moe_bucket(uint halves) {
   if (tid == 0u) {
     uint sum = 0u;
     for (uint e = 0u; e < a.experts; ++e) {
-      offsets[e] = sum;
+      offsets[e] = plan->offsets[e] = sum;
       sum += atomic_load_explicit(&hist[e], memory_order_relaxed);
     }
-    offsets[a.experts] = sum;
-    for (uint e = 0u; e <= a.experts; ++e) plan->offsets[e] = offsets[e];
+    offsets[a.experts] = plan->offsets[a.experts] = sum;
   }
   threadgroup_barrier(mem_flags::mem_threadgroup);
   if (tid < a.experts) {
-    uint at = offsets[tid];
-    uint s = 0u;
+    uint at = offsets[tid], s = 0u;
     for (; s + 4u <= a.slots; s += 4u) {
       const uint4 ex = uint4(*(const device packed_uint4*)(routes + s));
       for (uint i = 0u; i < 4u; ++i) if (ex[i] == tid) plan->order[at++] = s + i;
@@ -399,9 +397,9 @@ inline void tf_exl3_to_moe_kloop(const device TfExl3Expert& d, constant TfExl3To
   }
 }
 
-template <uint H, int BM>
+template <uint H, int BM, typename Y>
 inline void tf_exl3_to_moe_gemm_impl(const device TfExl3Expert* descriptors, const device TfExl3ToMoeTile* tiles,
-                                     const device uint* order, device half* x_rot, device bfloat* y,
+                                     const device uint* order, device half* x_rot, device Y* y,
                                      constant TfExl3ToMoeGemmArgs& a, threadgroup half* wt,
                                      threadgroup float* red, uint sg, uint lane, uint2 tg) {
   using namespace mpp::tensor_ops;
@@ -459,7 +457,7 @@ inline void tf_exl3_to_moe_gemm_impl(const device TfExl3Expert* descriptors, con
       const uint n = bn * 128u + lane + 32u * q;
       float out = (out_v[q] * 0.08838834764831845f) * tf_exl3_to_moe_scale(d.sv, n, d.sv_signs);
       if (d.has_bias != 0u) out += float(d.bias[n]);
-      y[ulong(slot) * a.y_stride + n] = bfloat(out);
+      y[ulong(slot) * a.y_stride + n] = Y(out);
     }
   }
 }
