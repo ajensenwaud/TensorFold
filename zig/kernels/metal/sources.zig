@@ -14,6 +14,7 @@ pub const hy4_flash_mla_attention = @embedFile("hy4_flash/mla_attention.metal");
 pub const hy4_flash_ihc = @embedFile("hy4_flash/ihc.metal");
 pub const hy4_flash_rows = @embedFile("hy4_flash/rows.metal");
 pub const hy4_flash_mla_nax = @embedFile("hy4_flash/mla_nax.metal");
+pub const hy4_flash_index_scores_nax = @embedFile("hy4_flash/index_scores_nax.metal");
 pub const hy4_flash_route_rows = @embedFile("hy4_flash/route_rows.metal");
 pub const hy4_flash_engram = @embedFile("hy4_flash/engram.metal");
 pub const hy4_flash_affine_experts = @embedFile("hy4_flash/affine_experts.metal");

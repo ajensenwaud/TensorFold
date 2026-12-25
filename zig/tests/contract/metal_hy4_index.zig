@@ -37,7 +37,7 @@ pub const Control = struct { word: []const u8, src: Source, function: []const u8
 pub const controls = [_]Control{
     .{ .word = "unrounded", .src = .build, .function = "tf_hy4_index_keys", .edit = .{ .kernel = "tf_hy4_index_keys", .from = "hy4_ix_value(hy4_ix_round(x * inv))", .to = "(x * inv)" }, .drops = "the normed key's bf16 rounding dropped", .gate = .shapes },
     .{ .word = "slot0-bias", .src = .build, .function = "tf_hy4_index_groups", .edit = .{ .kernel = "tf_hy4_index_groups", .from = "bias[s * 128 + c]", .to = "bias[c]" }, .drops = "every slot takes slot 0's ape bias", .gate = .shapes },
-    .{ .word = "head15", .src = .recall, .function = "tf_hy4_group_scores", .edit = .{ .kernel = "tf_hy4_group_scores", .from = "head < 16", .to = "head < 15" }, .drops = "the last index head dropped", .gate = .shapes },
+    .{ .word = "head15", .src = .recall, .function = "tf_hy4_group_scores", .edit = .{ .kernel = "hy4_group_score", .from = "head < 16", .to = "head < 15" }, .drops = "the last index head dropped", .gate = .shapes },
     .{ .word = "signed-zero", .src = .recall, .function = "tf_hy4_recall_groups", .edit = .{ .kernel = "hy4_order", .from = "x + 0.0f", .to = "x" }, .drops = "no + 0.0f in its order: -0 below +0, a negative NaN below -inf", .gate = .nonfinite },
     .{ .word = "own-token", .src = .recall, .function = "tf_hy4_recall_groups", .edit = .{ .kernel = "tf_hy4_recall_groups", .from = "position % 4 + 1", .to = "position % 4" }, .drops = "the row's own token dropped", .gate = .shapes },
 };
