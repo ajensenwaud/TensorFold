@@ -18,12 +18,10 @@ pub const Weights = struct {
     /// What the tables point at: one trellis buffer and one scale buffer a layer.
     held: [2]mtl.Buffer,
     count: u32,
-    /// Every matrix has a width the tensor units decode.
-    grouped: bool = false,
-    /// Each expert's gate and up share a width, so they share a plan.
+    /// Every matrix is 3 or 4 bits, so the tensor units take each pass, a reply's rows in a prompt's tiles.
+    tiled: bool = false,
+    /// Each expert's gate and up share a width, so they share a prompt's plan.
     paired: bool = false,
-    /// Every matrix is 3 or 4 bits, so rows that pick one expert share its decode (expert_share.metal).
-    shares: bool = false,
 
     pub fn upload(owner: anytype, list: []const exl3.Expert) !Weights {
         if (list.len == 0 or list.len > 512) return error.BadHy4ExpertShape;
@@ -47,18 +45,16 @@ pub const Weights = struct {
             pairs[list.len + i] = try out.place(e.up, &at);
             out.down.slice(x3.ExpertDescriptor, list.len)[i] = try out.place(e.down, &at);
         }
-        out.shares = for (out.gate_up.slice(x3.ExpertDescriptor, 2 * list.len)) |d| {
-            if (!shareable(d)) break false;
+        out.tiled = for (out.gate_up.slice(x3.ExpertDescriptor, 2 * list.len)) |d| {
+            if (!narrow(d)) break false;
         } else for (out.down.slice(x3.ExpertDescriptor, list.len)) |d| {
-            if (!shareable(d)) break false;
+            if (!narrow(d)) break false;
         } else true;
         out.paired = units.sameHalves(out.gates(), out.ups(), out.count);
-        out.grouped = units.descriptorsSupported(out.gates(), out.count) and units.descriptorsSupported(out.ups(), out.count) and
-            units.descriptorsSupported(.{ .buffer = out.down }, out.count);
         return out;
     }
 
-    fn shareable(d: x3.ExpertDescriptor) bool {
+    fn narrow(d: x3.ExpertDescriptor) bool {
         return (d.halves == 6 or d.halves == 8) and d.codebook == mul1 and
             d.trellis % 4 == 0 and d.tile_k_stride % 4 == 0 and d.tile_n_stride % 4 == 0;
     }
@@ -97,10 +93,10 @@ fn windowRows(picks: u32) u32 {
     return 384 / picks;
 }
 
-/// Prompt rows from here on share each expert's decode on the tensor units (M5 and later); fewer run row by row.
-pub const grouped_rows: u32 = 64;
-/// The most rows of an expert one tile takes.
-const tile: u32 = 64;
+/// Rows from here on take the prompt's plan; fewer take the small one (expert_tiles.metal).
+pub const prompt_rows: u32 = 64;
+/// Rows of an expert a tile takes, the same at every pass: another height adds its sums in another order.
+const tile: u32 = 16;
 
 /// A drafted row must equal its plain one, so no launch shares work between rows; 32 columns a group is the quickest.
 const alone: fast.encode.Options = .{ .direct = true, .force_moe128 = false };
@@ -111,27 +107,29 @@ pub const Scratch = struct {
     ids: mtl.Buffer,
     from: mtl.Buffer,
     pairs: mtl.Buffer,
-    /// A window's decodes, then the launches they need.
-    jobs: mtl.Buffer,
+    /// A window's slots by expert, its tiles, then their launches.
+    plan: mtl.Buffer,
 
     pub fn init(owner: anytype, rows: u32, picks: u32, width: u32, inner: u32) !Scratch {
         if (picks == 0 or picks > 32 or rows == 0) return error.BadHy4ExpertRows;
         const slots = @as(usize, @min(rows, windowRows(picks))) * picks;
-        const whole = if (rows < grouped_rows) slots else @as(usize, rows) * picks; // a grouped prompt goes at once
+        const whole = if (rows < prompt_rows) slots else @as(usize, rows) * picks; // a grouped prompt goes at once
         return .{
             .work = try owner.alloc(try fast.moeScratchBytes(width, inner, slots)),
             .ids = try owner.alloc(2 * slots * 4),
             .from = try owner.alloc(2 * slots * 4),
             .pairs = try owner.alloc(2 * whole * @max(inner, width) * 2),
-            .jobs = try owner.alloc(jobBytes(slots) + 6 * 4),
+            .plan = try owner.alloc(launches_at + lists * 6 * 4),
         };
     }
 };
 
-/// expert_share.metal's Hy4ShareJob, one a slot at most.
-fn jobBytes(slots: usize) usize {
-    return slots * 6 * 4;
-}
+/// expert_tiles.metal's lists: gate, up and down, each at 3 and at 4 bits.
+const lists = 6;
+const most_slots = 384;
+const tiles_at = most_slots * 4;
+const list_bytes = most_slots * @sizeOf(units.Tile);
+const launches_at = tiles_at + lists * list_bytes;
 
 pub const Call = struct { rows: u32, picks: u32, width: u32, inner: u32, limit: f32 };
 
@@ -140,8 +138,7 @@ pub const Kernels = struct {
     act: mtl.Pipeline,
     widen: mtl.Pipeline,
     units: ?units.Pipelines,
-    jobs: mtl.Pipeline,
-    shared: mtl.Pipeline,
+    tiles: mtl.Pipeline,
 
     pub fn load(device: mtl.Device) !Kernels {
         var pipes = try fast.Pipelines.load(device);
@@ -152,39 +149,39 @@ pub const Kernels = struct {
         errdefer act.deinit();
         var widen = try mtl.Pipeline.init(device, lib, "tf_hy4_widen_experts", false);
         errdefer widen.deinit();
-        const sharing = try mtl.Library.fromSource(device, sources.hy4_flash_expert_share, mtl.CompileOptions.mlx());
-        defer sharing.deinit();
-        var jobs = try mtl.Pipeline.init(device, sharing, "tf_hy4_expert_jobs", false);
-        errdefer jobs.deinit();
-        var shared = try mtl.Pipeline.init(device, sharing, "tf_hy4_expert_shared", false);
-        errdefer shared.deinit();
-        return .{ .fast = pipes, .act = act, .widen = widen, .jobs = jobs, .shared = shared, .units = if (device.tensorUnits()) try units.Pipelines.load(device) else null };
+        const planning = try mtl.Library.fromSource(device, sources.hy4_flash_expert_tiles, mtl.CompileOptions.mlx());
+        defer planning.deinit();
+        var tiles = try mtl.Pipeline.init(device, planning, "tf_hy4_expert_tiles", false);
+        errdefer tiles.deinit();
+        return .{ .fast = pipes, .act = act, .widen = widen, .tiles = tiles, .units = if (device.tensorUnits()) try units.Pipelines.load(device) else null };
     }
 
     pub fn deinit(self: *Kernels) void {
         self.fast.deinit();
         self.act.deinit();
         self.widen.deinit();
-        self.jobs.deinit();
-        self.shared.deinit();
+        self.tiles.deinit();
         if (self.units) |*u| u.deinit();
     }
 
     /// x [rows][width] bf16 and picks [rows][picks] into out [rows * picks][width] fp32; ends on a barrier.
     pub fn run(self: *const Kernels, e: mtl.ComputeEncoder, w: Weights, s: Scratch, x: View, picks: View, act: View, out: View, c: Call) !void {
         for (w.held) |b| e.useResource(b, mtl.ResourceUsage.read);
-        if (self.units) |*u| if (w.grouped and c.rows >= grouped_rows and c.rows * c.picks <= @import("../../core/exl3_moe_scratch.zig").max_slots)
+        const tensors = if (self.units) |*u| (if (w.tiled) u else null) else null;
+        if (tensors) |u| if (c.rows >= prompt_rows and c.rows * c.picks <= units.max_slots)
             return self.prompt(u, e, w, s, .{ .x = x, .picks = picks, .act = act, .out = out }, c);
         const step = windowRows(c.picks);
         var row: u32 = 0;
         while (row < c.rows) : (row += step) {
             const first = @as(usize, row) * c.picks;
-            try self.window(e, w, s, .{
+            const v: Views = .{
                 .x = past(x, @as(usize, row) * c.width * 2),
                 .picks = past(picks, first * 4),
                 .act = past(act, first * c.inner * 2),
                 .out = past(out, first * c.width * 4),
-            }, c, @min(step, c.rows - row));
+            };
+            const rows = @min(step, c.rows - row);
+            if (tensors) |u| self.small(u, e, w, s, v, c, rows) else try self.window(e, w, s, v, c, rows);
         }
     }
 
@@ -199,11 +196,57 @@ pub const Kernels = struct {
         units.encodeProjectionWithPlan(u, e, w.ups(), v.picks, v.x, ups, c.rows, w.count, c.picks, c.width, c.inner, c.width, 0, tile, w.paired);
         self.activate(e, pairs, ups, v.act, slots, c);
         units.encodeProjectionWithPlan(u, e, .{ .buffer = w.down }, v.picks, v.act, pairs, c.rows, w.count, c.picks, c.inner, c.width, c.inner, 1, tile, false);
+        self.widened(e, pairs, v.out, @as(usize, slots) * c.width);
+    }
+
+    fn widened(self: *const Kernels, e: mtl.ComputeEncoder, from: View, to: View, n: usize) void {
         e.setPipeline(self.widen);
-        e.setBuffer(pairs.buffer, pairs.offset, 0);
-        e.setBuffer(v.out.buffer, v.out.offset, 1);
-        e.dispatchThreads(mtl.Size.of(@as(usize, slots) * c.width, 1, 1), mtl.Size.of(256, 1, 1));
+        e.setBuffer(from.buffer, from.offset, 0);
+        e.setBuffer(to.buffer, to.offset, 1);
+        e.dispatchThreads(mtl.Size.of(n, 1, 1), mtl.Size.of(256, 1, 1));
         e.barrier();
+    }
+
+    /// A reply's rows through the prompt's tiles, planned for a few hundred slots at most.
+    fn small(self: *const Kernels, u: *const units.Pipelines, e: mtl.ComputeEncoder, w: Weights, s: Scratch, v: Views, c: Call, rows: u32) void {
+        const slots = @as(usize, rows) * c.picks;
+        const pairs: View = .{ .buffer = s.pairs };
+        const ups = past(pairs, slots * c.inner * 2);
+        e.setPipeline(self.tiles);
+        for ([_]View{ v.picks, w.gates(), .{ .buffer = w.down }, .{ .buffer = s.plan }, .{ .buffer = s.plan, .offset = tiles_at }, .{ .buffer = s.plan, .offset = launches_at } }, 0..) |b, i| e.setBuffer(b.buffer, b.offset, i);
+        e.setValue([4]u32{ @intCast(slots), w.count, c.inner / 128, c.width / 128 }, 6);
+        e.dispatchGroups(mtl.Size.of(1, 1, 1), mtl.Size.of(most_slots, 1, 1));
+        e.barrier();
+        const gate: Side = .{ .list = 0, .experts = w.gates(), .x = v.x, .y = pairs, .k = c.width, .n = c.inner };
+        const up: Side = .{ .list = 2, .experts = w.ups(), .x = v.x, .y = ups, .k = c.width, .n = c.inner };
+        const down: Side = .{ .list = 4, .experts = .{ .buffer = w.down }, .x = v.act, .y = pairs, .k = c.inner, .n = c.width, .by_slot = true };
+        sides(u, e, s, &.{ gate, up }, c.picks);
+        self.activate(e, pairs, ups, v.act, slots, c);
+        sides(u, e, s, &.{down}, c.picks);
+        self.widened(e, pairs, v.out, slots * c.width);
+    }
+
+    /// One projection of a window: its two lists, and whether its inputs are a row's or a slot's.
+    const Side = struct { list: usize, experts: View, x: View, y: View, k: u32, n: u32, by_slot: bool = false };
+
+    fn sides(u: *const units.Pipelines, e: mtl.ComputeEncoder, s: Scratch, all: []const Side, picks: u32) void {
+        for ([_]bool{ true, false }) |rotate| {
+            for (all) |side| for (0..2) |wide| {
+                const l = side.list + wide;
+                const listed: View = .{ .buffer = s.plan, .offset = tiles_at + l * list_bytes };
+                if (rotate) {
+                    e.setPipeline(u.rot_in);
+                    for ([_]View{ side.x, side.experts, listed, .{ .buffer = s.plan }, .{ .buffer = u.x_rot } }, 0..) |b, i| e.setBuffer(b.buffer, b.offset, i);
+                    e.setValue(units.RotArgs{ .slots = 0, .picks = picks, .per_slot_x = @intFromBool(side.by_slot), .k = side.k, .x_stride = side.k, .tile_m = tile, .pad = 0 }, 5);
+                } else {
+                    e.setPipeline(u.gemm[1 + wide][0]);
+                    for ([_]View{ side.experts, listed, .{ .buffer = s.plan }, .{ .buffer = u.x_rot }, side.y }, 0..) |b, i| e.setBuffer(b.buffer, b.offset, i);
+                    e.setValue(units.GemmArgs{ .k = side.k, .n = side.n, .y_stride = side.n, .x_rot_rows = units.max_tiles * 32 }, 5);
+                }
+                e.dispatchIndirect(s.plan, launches_at + l * 24 + @as(usize, if (rotate) 0 else 12), mtl.Size.of(128, 1, 1));
+            };
+            e.barrier();
+        }
     }
 
     fn activate(self: *const Kernels, e: mtl.ComputeEncoder, gate: View, up: View, act: View, slots: usize, c: Call) void {
@@ -221,53 +264,23 @@ pub const Kernels = struct {
         const work: View = .{ .buffer = s.work };
         const ids: View = .{ .buffer = s.ids };
         const from: View = .{ .buffer = s.from };
-        if (w.shares) {
-            e.setPipeline(self.jobs);
-            for ([_]View{ v.picks, .{ .buffer = s.jobs }, .{ .buffer = s.jobs, .offset = jobBytes(slots) } }, 0..) |b, i| e.setBuffer(b.buffer, b.offset, i);
-            e.setValue([4]u32{ @intCast(slots), w.count, c.inner / 32, c.width / 32 }, 3);
-            e.dispatchGroups(mtl.Size.of(1, 1, 1), mtl.Size.of(384, 1, 1));
-        }
         fast.encode.encodeGateUpRoutes(&self.fast, e, v.picks, ids, from, .{ .rows = rows, .picks = c.picks, .experts = w.count });
-        try self.project(e, w, s, slots, .{ .descriptors = .{ .buffer = w.gate_up }, .count = 2 * @as(usize, w.count), .k = c.width, .n = c.inner }, v.x, .{ .buffer = s.pairs }, work, .{
+        try fast.encode.encodeIndexed(&self.fast, e, .{ .descriptors = .{ .buffer = w.gate_up }, .count = 2 * @as(usize, w.count), .k = c.width, .n = c.inner }, v.x, .{ .buffer = s.pairs }, work, .{
             .count = 2 * slots,
             .x_stride = c.width,
             .y_stride = c.inner,
             .input_ids = from,
             .input_rows = rows,
             .routes = .{ .ids = ids },
-        });
+        }, alone);
         self.activate(e, .{ .buffer = s.pairs }, .{ .buffer = s.pairs, .offset = slots * c.inner * 2 }, v.act, slots, c);
-        try self.project(e, w, s, slots, .{ .descriptors = .{ .buffer = w.down }, .count = w.count, .k = c.inner, .n = c.width }, v.act, v.out, work, .{
+        try fast.encode.encodeIndexed(&self.fast, e, .{ .descriptors = .{ .buffer = w.down }, .count = w.count, .k = c.inner, .n = c.width }, v.act, v.out, work, .{
             .count = slots,
             .x_stride = c.inner,
             .y_stride = c.width,
             .output = .f32,
             .routes = .{ .ids = v.picks },
-        });
-    }
-
-    /// One of a window's projections: gate and up (two of every slot), or down.
-    fn project(self: *const Kernels, e: mtl.ComputeEncoder, w: Weights, s: Scratch, slots: usize, m: x3.Experts, x: View, y: View, work: View, r: x3.Rows) !void {
-        if (!w.shares) return fast.encode.encodeIndexed(&self.fast, e, m, x, y, work, r, alone);
-        var a = try fast.encode.baseArgs(m.k, m.n, r);
-        a.indexed = 1;
-        a.experts = @intCast(m.count);
-        const ids = r.routes.?.ids;
-        const sums = past(work, try fast.sumsOffset(m.k, r.count));
-        fast.encode.encodeRotateIn(&self.fast, e, x, work, work, a, r, ids, m.descriptors);
-        e.setPipeline(self.shared);
-        e.setBuffer(s.jobs, 0, 2);
-        e.setValue([2]u32{ @intCast(m.k), @intCast(m.n) }, 4);
-        const sides = r.count / slots;
-        for (0..sides) |side| {
-            const at = side * slots;
-            const experts = past(m.descriptors, side * w.count * @sizeOf(x3.ExpertDescriptor));
-            for ([_]View{ past(work, at * m.k * 2), experts }, 0..) |b, i| e.setBuffer(b.buffer, b.offset, i);
-            e.setBuffer(sums.buffer, sums.offset + at * m.n * 4, 3);
-            e.dispatchIndirect(s.jobs, jobBytes(slots) + @as(usize, if (sides == 2) 0 else 12), mtl.Size.of(256, 1, 1));
-        }
-        e.barrier();
-        fast.encode.encodeRotateOut(&self.fast, e, sums, work, work, y, a, r, ids, m.descriptors);
+        }, alone);
     }
 };
 

@@ -16,7 +16,7 @@ pub const Nax = struct {
     attend_split: mtl.Pipeline,
     combine: mtl.Pipeline,
     attend: mtl.Pipeline,
-    /// A prompt's own key lists (loadLists); null keeps the row kernels, whose bits the affine checkpoints serve.
+    /// Each row's own key list, a row a threadgroup (loadLists); null keeps the row kernels the affine packs serve.
     lists: ?mtl.Pipeline = null,
 
     pub fn load(a: std.mem.Allocator, device: mtl.Device) !Nax {
@@ -42,14 +42,6 @@ pub const Nax = struct {
         defer lib.deinit();
         self.lists = try mtl.Pipeline.init(device, lib, "tf_hy4_attend_lists_nax", false);
     }
-
-    /// Whether `rows` rows' lists go to the tensor units: a verify window's keep the kernels a lone row takes.
-    fn takesLists(self: Nax, rows: u32) bool {
-        return self.lists != null and rows > most_listed;
-    }
-
-    /// Rows whose lists stay on the row kernels.
-    pub const most_listed = 15;
 
     fn attendLists(self: Nax, e: mtl.ComputeEncoder, b: Attention.Buffers, shape: attention.Shape) void {
         e.setPipeline(self.lists.?);
@@ -368,10 +360,10 @@ pub fn forward(project: Projections, attend: Attention, e: mtl.ComputeEncoder, b
         rest.counts = rowsPast(b.attention.counts, k * 4);
         rest.output = rowsPast(b.attention.output, k * shape.heads * weights.latent * 2);
         const after = try attention.Shape.init(shape.rows - k, shape.heads, shape.key_stride);
-        if (n.takesLists(after.rows)) n.attendLists(e, rest, after) else try attend.attend(e, rest, after);
+        if (n.lists != null) n.attendLists(e, rest, after) else try attend.attend(e, rest, after);
     } else if (project.nax) |n| if (b.attention.ranges) |r| {
         n.flash(e, b.attention, r, shape);
-    } else if (n.takesLists(shape.rows)) {
+    } else if (n.lists != null) {
         n.attendLists(e, b.attention, shape);
     } else try attend.attend(e, b.attention, shape) else try attend.attend(e, b.attention, shape);
     e.barrier();

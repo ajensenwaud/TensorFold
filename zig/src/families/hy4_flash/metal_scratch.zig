@@ -49,7 +49,7 @@ pub const Scratch = struct {
         return initForModel(a, device, layer, inner, keys, rows, false, rows);
     }
 
-    /// `listed`: the rows whose key lists the row kernels attend at most; a longer pass takes the tensor units'.
+    /// `listed`: the most rows whose key lists the row kernels attend; the tensor units need no scratch.
     pub fn initForModel(a: std.mem.Allocator, device: mtl.Device, layer: *const Attention, inner: u32, keys: u32, rows: u32, use_tensors: bool, listed: u32) !Scratch {
         var b: Buffers = .{ .a = a, .d = device };
         errdefer b.clear();

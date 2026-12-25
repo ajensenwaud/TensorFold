@@ -114,18 +114,15 @@ const Rig = struct {
 };
 
 test "Hy4 EXL3 experts of mixed widths match the float64 decode, a row the same alone or in a prompt" {
-    return parity(.{ 6, 8, 5, 7 }, 30, false); // 3, 4, 2.5 and 3.5 bits; past one launch of 24 rows
+    return parity(.{ 6, 8, 5, 7 }, 30); // 3, 4, 2.5 and 3.5 bits; past one launch of 24 rows
 }
 
-test "Hy4 EXL3 experts of 3 and 4 bits share their decodes, a row the same alone or in a prompt" {
-    return parity(.{ 6, 8, 6, 8 }, 30, false);
+test "Hy4 EXL3 experts of 3 and 4 bits match the float64 decode, a row the same alone or in a prompt" {
+    try parity(.{ 6, 8, 6, 8 }, 30); // two launches of a reply's plan
+    return parity(.{ 6, 8, 6, 8 }, 150); // the prompt's plan
 }
 
-test "Hy4 EXL3 experts of a long prompt match the float64 decode on the tensor units" {
-    return parity(.{ 6, 8, 5, 4 }, 150, true);
-}
-
-fn parity(widths: [4]usize, comptime most: u32, grouped: bool) !void {
+fn parity(widths: [4]usize, comptime most: u32) !void {
     const pool = mtl.objc.Pool.push();
     defer pool.pop();
     const device = mtl.Device.init() catch return error.SkipZigTest;
@@ -157,9 +154,7 @@ fn parity(widths: [4]usize, comptime most: u32, grouped: bool) !void {
     };
     defer rig.queue.deinit();
     defer rig.kernels.deinit();
-    try std.testing.expectEqual(grouped or widths[2] == 6, rig.weights.grouped);
-    try std.testing.expectEqual(widths[2] == 6, rig.weights.shares);
-    if (grouped and rig.kernels.units == null) return error.SkipZigTest;
+    try std.testing.expectEqual(widths[2] == 6, rig.weights.tiled);
 
     var x: [most * width]u16 = undefined;
     for (&x) |*v| v.* = bf(rng.float(f32) * 2 - 1);
@@ -202,11 +197,11 @@ fn parity(widths: [4]usize, comptime most: u32, grouped: bool) !void {
         std.debug.print("worst {d} of {d}\n", .{ worst, size });
         return error.TooFar;
     }
-    if (grouped) return;
-    for ([_]usize{ 0, 7, 23, 24, most - 1 }) |r| {
-        const lone = try rig.run(&own, x[r * width ..][0..width], ids[r * picks ..][0..picks], 1);
-        try std.testing.expectEqualSlices(u32, @ptrCast(got[r * picks * width ..][0 .. picks * width]), @ptrCast(lone));
-    }
+    // alone, and beside others whose picks fall in the same tiles
+    for ([_]usize{ 0, 7, 23, 24, most - 6 }) |r| for ([_]u32{ 1, 2, 6 }) |rows| {
+        const few = try rig.run(&own, x[r * width ..][0 .. rows * width], ids[r * picks ..][0 .. rows * picks], rows);
+        try std.testing.expectEqualSlices(u32, @ptrCast(got[r * picks * width ..][0 .. rows * picks * width]), @ptrCast(few));
+    };
 }
 
 test "Hy4 EXL3 experts refuse an empty list and a pick count past the kernels' plan" {

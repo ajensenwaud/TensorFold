@@ -280,7 +280,7 @@ pub const Frame = struct {
         }
         const inner = @max(t.moe_intermediate_size * t.n_shared_experts, t.intermediate_size);
         const listed = if (model.common.projections.nax) |n| n.lists != null else false;
-        var common = try dense.Scratch.initForModel(a, device, largest, inner, key_stride, rows, model.common.tensors != null, if (listed) @min(rows, @import("mla_metal.zig").Nax.most_listed) else rows);
+        var common = try dense.Scratch.initForModel(a, device, largest, inner, key_stride, rows, model.common.tensors != null, if (listed) 1 else rows);
         errdefer common.deinit();
         var route = try routed.Scratch.initForModel(a, device, t, rows, model.routed.path());
         errdefer route.deinit();
