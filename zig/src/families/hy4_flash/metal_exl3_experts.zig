@@ -8,6 +8,8 @@ const units = @import("../../core/exl3_tensorops_moe.zig");
 const exl3 = @import("exl3_weights.zig");
 
 const View = x3.View;
+/// ExpertDescriptor.codebook of the mul1 book, the one these checkpoints use.
+const mul1 = 2;
 
 /// Gate and up share one table: expert e's gate at e, its up at `count` + e.
 pub const Weights = struct {
@@ -20,6 +22,8 @@ pub const Weights = struct {
     grouped: bool = false,
     /// Each expert's gate and up share a width, so they share a plan.
     paired: bool = false,
+    /// Every matrix is 3 or 4 bits, so rows that pick one expert share its decode (expert_share.metal).
+    shares: bool = false,
 
     pub fn upload(owner: anytype, list: []const exl3.Expert) !Weights {
         if (list.len == 0 or list.len > 512) return error.BadHy4ExpertShape;
@@ -43,10 +47,20 @@ pub const Weights = struct {
             pairs[list.len + i] = try out.place(e.up, &at);
             out.down.slice(x3.ExpertDescriptor, list.len)[i] = try out.place(e.down, &at);
         }
+        out.shares = for (out.gate_up.slice(x3.ExpertDescriptor, 2 * list.len)) |d| {
+            if (!shareable(d)) break false;
+        } else for (out.down.slice(x3.ExpertDescriptor, list.len)) |d| {
+            if (!shareable(d)) break false;
+        } else true;
         out.paired = units.sameHalves(out.gates(), out.ups(), out.count);
         out.grouped = units.descriptorsSupported(out.gates(), out.count) and units.descriptorsSupported(out.ups(), out.count) and
             units.descriptorsSupported(.{ .buffer = out.down }, out.count);
         return out;
+    }
+
+    fn shareable(d: x3.ExpertDescriptor) bool {
+        return (d.halves == 6 or d.halves == 8) and d.codebook == mul1 and
+            d.trellis % 4 == 0 and d.tile_k_stride % 4 == 0 and d.tile_n_stride % 4 == 0;
     }
 
     fn gates(w: Weights) View {
@@ -97,6 +111,8 @@ pub const Scratch = struct {
     ids: mtl.Buffer,
     from: mtl.Buffer,
     pairs: mtl.Buffer,
+    /// A window's decodes, then the launches they need.
+    jobs: mtl.Buffer,
 
     pub fn init(owner: anytype, rows: u32, picks: u32, width: u32, inner: u32) !Scratch {
         if (picks == 0 or picks > 32 or rows == 0) return error.BadHy4ExpertRows;
@@ -107,9 +123,15 @@ pub const Scratch = struct {
             .ids = try owner.alloc(2 * slots * 4),
             .from = try owner.alloc(2 * slots * 4),
             .pairs = try owner.alloc(2 * whole * @max(inner, width) * 2),
+            .jobs = try owner.alloc(jobBytes(slots) + 6 * 4),
         };
     }
 };
+
+/// expert_share.metal's Hy4ShareJob, one a slot at most.
+fn jobBytes(slots: usize) usize {
+    return slots * 6 * 4;
+}
 
 pub const Call = struct { rows: u32, picks: u32, width: u32, inner: u32, limit: f32 };
 
@@ -118,6 +140,8 @@ pub const Kernels = struct {
     act: mtl.Pipeline,
     widen: mtl.Pipeline,
     units: ?units.Pipelines,
+    jobs: mtl.Pipeline,
+    shared: mtl.Pipeline,
 
     pub fn load(device: mtl.Device) !Kernels {
         var pipes = try fast.Pipelines.load(device);
@@ -128,13 +152,21 @@ pub const Kernels = struct {
         errdefer act.deinit();
         var widen = try mtl.Pipeline.init(device, lib, "tf_hy4_widen_experts", false);
         errdefer widen.deinit();
-        return .{ .fast = pipes, .act = act, .widen = widen, .units = if (device.tensorUnits()) try units.Pipelines.load(device) else null };
+        const sharing = try mtl.Library.fromSource(device, sources.hy4_flash_expert_share, mtl.CompileOptions.mlx());
+        defer sharing.deinit();
+        var jobs = try mtl.Pipeline.init(device, sharing, "tf_hy4_expert_jobs", false);
+        errdefer jobs.deinit();
+        var shared = try mtl.Pipeline.init(device, sharing, "tf_hy4_expert_shared", false);
+        errdefer shared.deinit();
+        return .{ .fast = pipes, .act = act, .widen = widen, .jobs = jobs, .shared = shared, .units = if (device.tensorUnits()) try units.Pipelines.load(device) else null };
     }
 
     pub fn deinit(self: *Kernels) void {
         self.fast.deinit();
         self.act.deinit();
         self.widen.deinit();
+        self.jobs.deinit();
+        self.shared.deinit();
         if (self.units) |*u| u.deinit();
     }
 
@@ -189,23 +221,53 @@ pub const Kernels = struct {
         const work: View = .{ .buffer = s.work };
         const ids: View = .{ .buffer = s.ids };
         const from: View = .{ .buffer = s.from };
+        if (w.shares) {
+            e.setPipeline(self.jobs);
+            for ([_]View{ v.picks, .{ .buffer = s.jobs }, .{ .buffer = s.jobs, .offset = jobBytes(slots) } }, 0..) |b, i| e.setBuffer(b.buffer, b.offset, i);
+            e.setValue([4]u32{ @intCast(slots), w.count, c.inner / 32, c.width / 32 }, 3);
+            e.dispatchGroups(mtl.Size.of(1, 1, 1), mtl.Size.of(384, 1, 1));
+        }
         fast.encode.encodeGateUpRoutes(&self.fast, e, v.picks, ids, from, .{ .rows = rows, .picks = c.picks, .experts = w.count });
-        try fast.encode.encodeIndexed(&self.fast, e, .{ .descriptors = .{ .buffer = w.gate_up }, .count = 2 * @as(usize, w.count), .k = c.width, .n = c.inner }, v.x, .{ .buffer = s.pairs }, work, .{
+        try self.project(e, w, s, slots, .{ .descriptors = .{ .buffer = w.gate_up }, .count = 2 * @as(usize, w.count), .k = c.width, .n = c.inner }, v.x, .{ .buffer = s.pairs }, work, .{
             .count = 2 * slots,
             .x_stride = c.width,
             .y_stride = c.inner,
             .input_ids = from,
             .input_rows = rows,
             .routes = .{ .ids = ids },
-        }, alone);
+        });
         self.activate(e, .{ .buffer = s.pairs }, .{ .buffer = s.pairs, .offset = slots * c.inner * 2 }, v.act, slots, c);
-        try fast.encode.encodeIndexed(&self.fast, e, .{ .descriptors = .{ .buffer = w.down }, .count = w.count, .k = c.inner, .n = c.width }, v.act, v.out, work, .{
+        try self.project(e, w, s, slots, .{ .descriptors = .{ .buffer = w.down }, .count = w.count, .k = c.inner, .n = c.width }, v.act, v.out, work, .{
             .count = slots,
             .x_stride = c.inner,
             .y_stride = c.width,
             .output = .f32,
             .routes = .{ .ids = v.picks },
-        }, alone);
+        });
+    }
+
+    /// One of a window's projections: gate and up (two of every slot), or down.
+    fn project(self: *const Kernels, e: mtl.ComputeEncoder, w: Weights, s: Scratch, slots: usize, m: x3.Experts, x: View, y: View, work: View, r: x3.Rows) !void {
+        if (!w.shares) return fast.encode.encodeIndexed(&self.fast, e, m, x, y, work, r, alone);
+        var a = try fast.encode.baseArgs(m.k, m.n, r);
+        a.indexed = 1;
+        a.experts = @intCast(m.count);
+        const ids = r.routes.?.ids;
+        const sums = past(work, try fast.sumsOffset(m.k, r.count));
+        fast.encode.encodeRotateIn(&self.fast, e, x, work, work, a, r, ids, m.descriptors);
+        e.setPipeline(self.shared);
+        e.setBuffer(s.jobs, 0, 2);
+        e.setValue([2]u32{ @intCast(m.k), @intCast(m.n) }, 4);
+        const sides = r.count / slots;
+        for (0..sides) |side| {
+            const at = side * slots;
+            const experts = past(m.descriptors, side * w.count * @sizeOf(x3.ExpertDescriptor));
+            for ([_]View{ past(work, at * m.k * 2), experts }, 0..) |b, i| e.setBuffer(b.buffer, b.offset, i);
+            e.setBuffer(sums.buffer, sums.offset + at * m.n * 4, 3);
+            e.dispatchIndirect(s.jobs, jobBytes(slots) + @as(usize, if (sides == 2) 0 else 12), mtl.Size.of(256, 1, 1));
+        }
+        e.barrier();
+        fast.encode.encodeRotateOut(&self.fast, e, sums, work, work, y, a, r, ids, m.descriptors);
     }
 };
 

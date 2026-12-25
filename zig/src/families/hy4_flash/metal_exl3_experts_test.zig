@@ -117,6 +117,10 @@ test "Hy4 EXL3 experts of mixed widths match the float64 decode, a row the same 
     return parity(.{ 6, 8, 5, 7 }, 30, false); // 3, 4, 2.5 and 3.5 bits; past one launch of 24 rows
 }
 
+test "Hy4 EXL3 experts of 3 and 4 bits share their decodes, a row the same alone or in a prompt" {
+    return parity(.{ 6, 8, 6, 8 }, 30, false);
+}
+
 test "Hy4 EXL3 experts of a long prompt match the float64 decode on the tensor units" {
     return parity(.{ 6, 8, 5, 4 }, 150, true);
 }
@@ -153,7 +157,8 @@ fn parity(widths: [4]usize, comptime most: u32, grouped: bool) !void {
     };
     defer rig.queue.deinit();
     defer rig.kernels.deinit();
-    try std.testing.expectEqual(grouped, rig.weights.grouped);
+    try std.testing.expectEqual(grouped or widths[2] == 6, rig.weights.grouped);
+    try std.testing.expectEqual(widths[2] == 6, rig.weights.shares);
     if (grouped and rig.kernels.units == null) return error.SkipZigTest;
 
     var x: [most * width]u16 = undefined;

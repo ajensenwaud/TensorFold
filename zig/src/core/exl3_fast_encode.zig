@@ -55,7 +55,7 @@ fn checkView(v: View, bytes: usize, alignment: usize) !void {
     if (end > v.buffer.length()) return error.ShortExl3Buffer;
 }
 
-fn baseArgs(k: usize, n: usize, r: Rows) !FastArgs {
+pub fn baseArgs(k: usize, n: usize, r: Rows) !FastArgs {
     try x3.shape(k, n);
     if (r.count == 0 or r.count > std.math.maxInt(u32)) return error.InvalidExl3Rows;
     if (r.x_stride < k or r.y_stride < n) return error.InvalidExl3Stride;
@@ -86,7 +86,7 @@ fn baseArgs(k: usize, n: usize, r: Rows) !FastArgs {
     };
 }
 
-fn encodeRotateIn(p: *const Pipelines, e: mtl.ComputeEncoder, x: View, su: View, rot: View, a: FastArgs, r: Rows, routes: View, descriptors: View) void {
+pub fn encodeRotateIn(p: *const Pipelines, e: mtl.ComputeEncoder, x: View, su: View, rot: View, a: FastArgs, r: Rows, routes: View, descriptors: View) void {
     e.setPipeline(p.rotate_in);
     bind(e, x, 0);
     bind(e, su, 1);
@@ -100,7 +100,7 @@ fn encodeRotateIn(p: *const Pipelines, e: mtl.ComputeEncoder, x: View, su: View,
     e.barrier();
 }
 
-fn encodeRotateOut(p: *const Pipelines, e: mtl.ComputeEncoder, sums: View, sv: View, bias: View, y: View, a: FastArgs, r: Rows, routes: View, descriptors: View) void {
+pub fn encodeRotateOut(p: *const Pipelines, e: mtl.ComputeEncoder, sums: View, sv: View, bias: View, y: View, a: FastArgs, r: Rows, routes: View, descriptors: View) void {
     e.setPipeline(p.rotate_out);
     bind(e, sums, 0);
     bind(e, sv, 1);

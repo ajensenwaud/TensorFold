@@ -13,6 +13,7 @@ pub const hy4_flash_mla_project = @embedFile("hy4_flash/mla_project.metal");
 pub const hy4_flash_mla_attention = @embedFile("hy4_flash/mla_attention.metal");
 pub const hy4_flash_ihc = @embedFile("hy4_flash/ihc.metal");
 pub const hy4_flash_rows = @embedFile("hy4_flash/rows.metal");
+pub const hy4_flash_expert_share = @embedFile("core/exl3_fast_common.metal") ++ @embedFile("hy4_flash/expert_share.metal");
 pub const hy4_flash_mla_nax = @embedFile("hy4_flash/mla_nax.metal");
 pub const hy4_flash_mla_lists_nax = @embedFile("hy4_flash/mla_lists_nax.metal");
 pub const hy4_flash_index_scores_nax = @embedFile("hy4_flash/index_scores_nax.metal");
