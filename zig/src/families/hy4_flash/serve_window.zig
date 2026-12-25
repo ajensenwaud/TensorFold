@@ -12,6 +12,17 @@ pub fn capacity(stream: u32) u32 {
     return @min(stream, slots);
 }
 
+/// Bytes of layer `l`'s keys in one stream.
+pub fn bytes(self: *const serve.Metal, l: usize) usize {
+    const held = if (self.sliding[l]) capacity(self.capacity) else self.capacity;
+    return @as(usize, held) * serve.key_width * @sizeOf(u16);
+}
+
+/// Slots `sparse` whole layers and the other sliding ones hold together.
+pub fn slotsHeld(sparse: u64, layers: usize, stream: u32) u64 {
+    return sparse * stream + (layers - sparse) * capacity(stream);
+}
+
 /// Whether a stream cut back to `at` rows still holds what its next row attends.
 pub fn reaches(c: *const serve.Cache, at: u32) bool {
     return layout.tailStart(at) >= c.base;

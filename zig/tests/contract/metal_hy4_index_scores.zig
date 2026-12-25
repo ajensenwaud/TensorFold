@@ -14,6 +14,12 @@ const W = ix.width;
 const H = ix.heads;
 const recall = h.hy.index_recall;
 
+/// The tensor units' dots, in whatever order they sum 128 products.
+const unit_depth = W;
+fn unitDepth(_: c.Shape) usize {
+    return unit_depth + head_depth;
+}
+
 /// A lane's 4 fmas then the 5 shuffle adds; the 16 heads' fma chain and the weight's rounding.
 const dot_depth = 9;
 const head_depth = H + 1;
@@ -26,7 +32,7 @@ pub fn lastPosition(shape: c.Shape) usize {
     return 4 * shape.n + 3;
 }
 
-const Variant = struct { nan_dot: bool, fault: ?ix.Control };
+const Variant = struct { nan_dot: bool = false, units: bool = false, fault: ?ix.Control = null };
 
 pub const Scores = struct {
     a: std.mem.Allocator,
@@ -50,6 +56,7 @@ pub const Scores = struct {
     ins: [4]rig_.Ref = undefined,
     out: rig_.Ref = undefined,
 
+    pub const unit_base = "metal hy4 units index_scores tf_hy4_group_scores_nax";
     pub fn base(nan_dot: bool, buf: []u8) []const u8 {
         return ix.baseName(.recall, "tf_hy4_group_scores", if (nan_dot) "NaN dot" else "", buf);
     }
@@ -61,7 +68,7 @@ pub const Scores = struct {
         return .{
             .name = name,
             .accum = .f32,
-            .depth = depth,
+            .depth = if (v.units) unitDepth else depth,
             .ops = 1,
             .out = .f32,
             .tiles = if (v.nan_dot) .{ .{}, .{}, .{} } else .{ .{}, .{ .size = ix.budget + 2, .step = 1, .min = ix.budget }, .{} },
@@ -73,6 +80,14 @@ pub const Scores = struct {
     pub fn init(a: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue, nan_dot: bool, fault: ?ix.Control) !Scores {
         const pipe = try ix.pipeline(a, device, .recall, "tf_hy4_group_scores", if (fault) |f| f.edit else null);
         return .{ .a = a, .rig = .{ .a = a, .device = device, .queue = queue }, .pipe = pipe, .v = .{ .nan_dot = nan_dot, .fault = fault } };
+    }
+    /// index_scores_nax.metal as metal_index.zig's Kernels.load builds it.
+    pub fn initUnits(a: std.mem.Allocator, device: mtl.Device, queue: mtl.Queue, fault: ?ix.Control) !Scores {
+        const text = try fl.edited(a, @import("kernel_sources").hy4_flash_index_scores_nax, if (fault) |f| f.edit else null);
+        defer a.free(text);
+        const body = try @import("tensorfold").frags.source(device, a, text);
+        defer a.free(body);
+        return .{ .a = a, .rig = .{ .a = a, .device = device, .queue = queue }, .pipe = try rig_.pipeline(device, body, "tf_hy4_group_scores_nax"), .v = .{ .units = true, .fault = fault } };
     }
     pub fn deinit(t: *Scores) void {
         t.free();
@@ -86,12 +101,12 @@ pub const Scores = struct {
         }
     }
     pub fn kernel(t: *Scores) g.Kernel {
-        t.name = fl.named(base(t.v.nan_dot, &t.base_buf), if (t.v.fault) |f| f.drops else null, &t.label);
+        t.name = fl.named(if (t.v.units) unit_base else base(t.v.nan_dot, &t.base_buf), if (t.v.fault) |f| f.drops else null, &t.label);
         return .{ .spec = spec(t.name, t.v), .ctx = t, .vt = &vt, .control = if (t.v.fault) |f| f.gate else null };
     }
     const vt = g.hooks(Scores);
 
-    fn closed(t: *const Scores, r: usize) usize {
+    pub fn closed(t: *const Scores, r: usize) usize {
         return (t.first + r) / 4;
     }
     /// Whether row r scores: past the budget (recall then selects) and within the score rows.
@@ -109,7 +124,7 @@ pub const Scores = struct {
         t.first = lastPosition(shape) + 1 - R;
         // the score rows' stride (the engine's capacity / 4) past the last row's closed groups
         t.stride = @min(shape.n + 3, 65536);
-        const groups = shape.n + 2;
+        const groups = std.mem.alignForward(usize, shape.n + 2, 32); // the tensor units read whole blocks of 32
         var prng = std.Random.DefaultPrng.init(seed);
         const rng = prng.random();
         t.q = try t.a.alloc(u16, R * H * W);
@@ -178,7 +193,7 @@ pub const Scores = struct {
         e.setValue(recall.head_scale, 6);
         // as metal_index.zig: four groups a threadgroup up to the last row's closed groups, a row of them per row
         const last = t.first + R - 1;
-        e.dispatchGroups(mtl.Size.of((last / 4 + 3) / 4, R, 1), mtl.Size.of(128, 1, 1));
+        if (t.v.units) e.dispatchGroups(mtl.Size.of((last / 4 + 31) / 32, (R + 15) / 16, 1), mtl.Size.of(128, 1, 1)) else e.dispatchGroups(mtl.Size.of((last / 4 + 3) / 4, R, 1), mtl.Size.of(128, 1, 1));
         try t.rig.finish(p);
     }
 
@@ -191,7 +206,7 @@ pub const Scores = struct {
     }
 
     /// Row r's score of group gi (dots in `sim` if given) and its allowance: the dots' gamma(9), the chain's gamma(17).
-    fn one(t: *const Scores, r: usize, gi: usize, sim: ?g.Order, acc: c.Accum) [2]f64 {
+    pub fn one(t: *const Scores, r: usize, gi: usize, sim: ?g.Order, acc: c.Accum) [2]f64 {
         const k = t.keys[gi * W ..][0..W];
         const scale: f64 = recall.head_scale;
         var s: f64 = 0;
@@ -210,7 +225,7 @@ pub const Scores = struct {
             }
             if (sim) |o| dot = contract.rows.sumIn(acc, o, &terms);
             const w = @as(f64, c.fromBf16(t.hw[r * H + hd])) * scale;
-            const ed = if (t.fill == .stress) 0 else c.gamma(dot_depth, u) * m;
+            const ed = if (t.fill == .stress) 0 else c.gamma(if (t.v.units) unit_depth else dot_depth, u) * m;
             heads[hd] = w * relu(dot);
             s += heads[hd];
             dots += @abs(w) * ed;

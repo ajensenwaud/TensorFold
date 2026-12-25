@@ -111,6 +111,7 @@ pub const Model = struct {
         const t = host.config.value.text_config;
         var common = try dense.Kernels.loadForModel(a, device, t, host.bits);
         errdefer common.deinit();
+        if (host.experts == .exl3) if (common.projections.nax) |*n| try n.loadLists(a, device);
         var route = try routed.Kernels.loadForModel(a, device, t, host.bits, host.experts);
         errdefer route.deinit();
         var mem = try memory.Kernels.load(device);
@@ -225,6 +226,19 @@ pub const Model = struct {
 /// A layer's cache rows for a pass; a sparse layer's `index` runs the compressed indexer (beyond the probe's 2,048).
 pub const LayerCache = struct { rows: dense.CacheRows, key_stride: u32, index: ?index.Cache = null };
 
+/// One lookup layer's rows for a pass; the allocator is the C one, which any thread may use.
+const Lookup = struct {
+    scratch: *const memory.Scratch,
+    layer: *const memory.Layer,
+    windows: []const [engram.order]u32,
+    media: []const u32,
+    result: anyerror!void = {},
+
+    fn run(self: *Lookup) void {
+        self.result = self.scratch.stage(std.heap.c_allocator, self.layer, self.windows, self.media);
+    }
+};
+
 pub const Frame = struct {
     own: dense.Buffers,
     capacity: u32,
@@ -302,11 +316,21 @@ pub const Frame = struct {
             if (token >= vocab or windows[row][0] != token) return error.BadHy4Token;
             @memset(ids[row * ihc.streams ..][0..ihc.streams], token);
         }
-        var i: usize = 0;
+        // each layer's table reads wait on the disk, so they wait together
+        var jobs: [8]Lookup = undefined;
+        var threads: [8]?std.Thread = @splat(null);
+        var n: usize = 0;
         for (model.blocks) |*b| if (b.memory) |*m| {
-            try self.memory[i].stage(self.own.a, m, windows, media);
-            i += 1;
+            if (n == jobs.len) return error.BadHy4MetalFrame;
+            jobs[n] = .{ .scratch = &self.memory[n], .layer = m, .windows = windows, .media = media };
+            n += 1;
         };
+        for (jobs[0..n], threads[0..n], 0..) |*job, *thread, i| {
+            if (i + 1 < n) thread.* = std.Thread.spawn(.{}, Lookup.run, .{job}) catch null;
+            if (thread.* == null) job.run();
+        }
+        for (threads[0..n]) |thread| if (thread) |x| x.join();
+        for (jobs[0..n]) |job| try job.result;
         self.rows = @intCast(tokens.len);
     }
 };

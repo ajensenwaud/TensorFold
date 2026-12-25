@@ -54,8 +54,8 @@ pub const Kernels = struct {
     groups: mtl.Pipeline,
     score: mtl.Pipeline,
     select: mtl.Pipeline,
-    /// The tensor units' scores and the exact ones of the groups they leave in the running.
-    units: ?struct { score: mtl.Pipeline, rescore: mtl.Pipeline } = null,
+    /// The tensor units' scores, and the lists from them.
+    units: ?struct { score: mtl.Pipeline, select: mtl.Pipeline } = null,
 
     pub fn load(a: std.mem.Allocator, device: mtl.Device) !Kernels {
         const build = try mtl.Library.fromSource(device, source.hy4_flash_index_build, mtl.CompileOptions.mlx());
@@ -77,7 +77,7 @@ pub const Kernels = struct {
         defer nax.deinit();
         var fast = try mtl.Pipeline.init(device, nax, "tf_hy4_group_scores_nax", false);
         errdefer fast.deinit();
-        out.units = .{ .score = fast, .rescore = try mtl.Pipeline.init(device, rec, "tf_hy4_rescore_groups", false) };
+        out.units = .{ .score = fast, .select = try mtl.Pipeline.init(device, rec, "tf_hy4_recall_screened", false) };
         return out;
     }
 
@@ -88,7 +88,7 @@ pub const Kernels = struct {
         self.select.deinit();
         if (self.units) |*u| {
             u.score.deinit();
-            u.rescore.deinit();
+            u.select.deinit();
         }
     }
 };
@@ -158,10 +158,15 @@ pub const Cache = struct {
     token_keys: Ref, // [capacity][128] BF16
     group_keys: Ref, // [capacity / 4][128] BF16, RoPE'd at each group's first slot
     capacity: u32, // slots (a multiple of 4)
-    scores: Ref, // [rows][score_groups] fp32, shared by every layer of a pass
+    scores: Ref, // scoreBytes: [rows][score_groups] fp32, shared by every layer of a pass, then each 32 groups' best
     score_groups: u32,
     tokens: Ref, // [rows][2048] i32: each row's recalled slots, this layer's (the drafter reads the anchor's)
     counts: Ref, // [rows] i32
+
+    /// A pass's scores over `capacity` slots, and each block of 32 groups' best.
+    pub fn scoreBytes(rows: usize, capacity: u32) usize {
+        return rows * (capacity / 4 + (capacity / 4 + 31) / 32) * 4;
+    }
 
     pub fn tokenBytes(capacity: u32) usize {
         return @as(usize, capacity) * width * 2;
@@ -236,7 +241,7 @@ fn encode(p: Pass, common: *const dense.Kernels, project: mla_gpu.Projections, e
     const shape: RecallShape = .{ .rows = rows, .score_groups = c.score_groups, .group_budget = budget_groups };
     if (last / 4 > c.score_groups) return error.Hy4IndexPastCapacity;
     const groups = last / 4;
-    const units = if (groups >= unit_groups) k.units else null;
+    const units = if (groups >= unit_groups and s.first / 4 >= budget_groups) k.units else null;
     e.setPipeline(if (units) |u| u.score else k.score);
     e.setBuffer(s.query.buffer, s.query.offset, 0);
     e.setBuffer(c.group_keys.buffer, c.group_keys.offset, 1);
@@ -246,12 +251,16 @@ fn encode(p: Pass, common: *const dense.Kernels, project: mla_gpu.Projections, e
     e.setValue(shape, 5);
     e.setValue(recall.head_scale, 6);
     if (units) |u| {
+        const tops: Ref = .{ .buffer = c.scores.buffer, .offset = c.scores.offset + @as(usize, s.capacity) * c.score_groups * 4 };
+        e.setBuffer(tops.buffer, tops.offset, 7);
         e.dispatchGroups(mtl.Size.of((groups + 31) / 32, (rows + 15) / 16, 1), mtl.Size.of(128, 1, 1));
         e.barrier();
-        e.setPipeline(u.rescore);
+        e.setPipeline(u.select);
         e.setValue(w.key_bound, 7);
-        e.dispatchGroups(mtl.Size.of(rows, 1, 1), mtl.Size.of(256, 1, 1));
-    } else e.dispatchGroups(mtl.Size.of((groups + 3) / 4, rows, 1), mtl.Size.of(128, 1, 1));
+        for ([_]Ref{ tops, c.tokens, c.counts }, 8..) |b, i| e.setBuffer(b.buffer, b.offset, i);
+        return e.dispatchGroups(mtl.Size.of(rows, 1, 1), mtl.Size.of(256, 1, 1));
+    }
+    e.dispatchGroups(mtl.Size.of((groups + 3) / 4, rows, 1), mtl.Size.of(128, 1, 1));
     e.barrier();
     e.setPipeline(k.select);
     e.setBuffer(c.scores.buffer, c.scores.offset, 0);

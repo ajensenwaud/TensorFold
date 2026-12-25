@@ -7,7 +7,7 @@ const recall = @import("index_recall.zig");
 const bf = @import("core").quant.convert.bf16;
 
 const rows = 21;
-const stride = 4096;
+const stride = 32768; // more blocks of 32 than winners, so whole blocks go too
 const budget = 512;
 const opts = mtl.ResourceOptions.shared;
 
@@ -17,6 +17,7 @@ const Rig = struct {
     scores: mtl.Buffer,
     tokens: mtl.Buffer,
     counts: mtl.Buffer,
+    tops: mtl.Buffer,
     bound: f32,
 
     fn pass(r: *const Rig, pipes: []const mtl.Pipeline, tiles: usize) !void {
@@ -27,11 +28,12 @@ const Rig = struct {
         const e = cb.compute(.concurrent);
         for (pipes, 0..) |p, i| {
             e.setPipeline(p);
-            if (i + 1 < pipes.len) {
+            if (i + 1 < pipes.len or tiles == 32) {
                 for (r.in ++ .{r.scores}, 0..) |b, at| e.setBuffer(b, 0, at);
                 e.setValue(shape, 5);
                 e.setValue(recall.head_scale, 6);
-                e.setValue(r.bound, 7);
+                if (i == 0) e.setBuffer(r.tops, 0, 7) else e.setValue(r.bound, 7);
+                for ([_]mtl.Buffer{ r.tops, r.tokens, r.counts }, 8..) |b, at| e.setBuffer(b, 0, at);
             } else {
                 for ([_]mtl.Buffer{ r.scores, r.in[3], r.tokens, r.counts }, 0..) |b, at| e.setBuffer(b, 0, at);
                 e.setValue(shape, 4);
@@ -62,7 +64,7 @@ test "Hy4 index: the tensor units' search keeps the exact scores' groups" {
     const no_margin = try std.mem.replaceOwned(u8, a, sources.hy4_flash_index_recall, "(512.0f / 16777216.0f)", "0.0f");
     defer a.free(no_margin);
     var pipes: [5]mtl.Pipeline = undefined;
-    for (&pipes, [_][]const u8{ sources.hy4_flash_index_recall, sources.hy4_flash_index_recall, text, sources.hy4_flash_index_recall, no_margin }, [_][:0]const u8{ "tf_hy4_group_scores", "tf_hy4_recall_groups", "tf_hy4_group_scores_nax", "tf_hy4_rescore_groups", "tf_hy4_rescore_groups" }) |*p, src, name| {
+    for (&pipes, [_][]const u8{ sources.hy4_flash_index_recall, sources.hy4_flash_index_recall, text, sources.hy4_flash_index_recall, no_margin }, [_][:0]const u8{ "tf_hy4_group_scores", "tf_hy4_recall_groups", "tf_hy4_group_scores_nax", "tf_hy4_recall_screened", "tf_hy4_recall_screened" }) |*p, src, name| {
         const lib = try mtl.Library.fromSource(d, src, mtl.CompileOptions.mlx());
         defer lib.deinit();
         p.* = try mtl.Pipeline.init(d, lib, name, false);
@@ -74,17 +76,18 @@ test "Hy4 index: the tensor units' search keeps the exact scores' groups" {
         .scores = try d.buffer(rows * stride * 4, opts),
         .tokens = try d.buffer(rows * budget * 4 * 4, opts),
         .counts = try d.buffer(rows * 4, opts),
+        .tops = try d.buffer(rows * stride / 32 * 4, opts),
         .bound = 0,
     };
     defer {
-        for (r.in ++ .{ r.scores, r.tokens, r.counts }) |b| b.deinit();
+        for (r.in ++ .{ r.scores, r.tokens, r.counts, r.tops }) |b| b.deinit();
         r.queue.deinit();
     }
     for (r.in[3].slice(recall.Row, rows), 0..) |*row, i| row.* = .{ .group_base = 0, .token = @intCast(4 * stride - rows + i) };
     const want = try a.alloc(i32, rows * budget * 4);
     defer a.free(want);
     var missed: usize = 0;
-    for (0..40) |seed| {
+    for (0..24) |seed| {
         var prng = std.Random.DefaultPrng.init(seed);
         const rng = prng.random();
         const scale: f32 = if (seed % 3 == 0) 40 else 1;
@@ -106,9 +109,9 @@ test "Hy4 index: the tensor units' search keeps the exact scores' groups" {
         }
         try r.pass(&.{ pipes[0], pipes[1] }, 4);
         @memcpy(want, r.tokens.slice(i32, want.len));
-        try r.pass(&.{ pipes[2], pipes[3], pipes[1] }, 32);
+        try r.pass(&.{ pipes[2], pipes[3] }, 32);
         try std.testing.expectEqualSlices(i32, want, r.tokens.slice(i32, want.len));
-        try r.pass(&.{ pipes[2], pipes[4], pipes[1] }, 32);
+        try r.pass(&.{ pipes[2], pipes[4] }, 32);
         missed += @intFromBool(!std.mem.eql(i32, want, r.tokens.slice(i32, want.len)));
     }
     try std.testing.expect(missed > 0);

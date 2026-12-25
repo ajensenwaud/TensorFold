@@ -142,7 +142,7 @@ pub const Metal = struct {
         out.sparse_ranges = try device.buffer(prompt_rows * 8, opts);
         out.tiles = try device.buffer(C / 32 * 4, opts);
         for (out.tiles.slice(u32, C / 32), 0..) |*x, i| x.* = @intCast(32 * i);
-        out.scores = try device.buffer(@as(usize, prompt_rows) * (C / 4) * 4, mtl.ResourceOptions.private);
+        out.scores = try device.buffer(index.Cache.scoreBytes(prompt_rows, C), mtl.ResourceOptions.private);
         out.sliding = try gpa.alloc(bool, layers);
         out.lanes = try gpa.alloc(target.LayerCache, layers);
         out.ix_tokens = try gpa.alloc(?mtl.Buffer, layers);
@@ -231,8 +231,7 @@ pub const Metal = struct {
     pub fn cacheBytes(self: *const Metal, capacity: u32) u64 {
         var sparse: u64 = 0;
         for (self.sliding) |s| sparse += @intFromBool(!s);
-        const rows = sparse * capacity + (self.sliding.len - sparse) * serve_window.capacity(capacity);
-        return rows * key_width * 2 + sparse * (index.Cache.tokenBytes(capacity) + index.Cache.groupBytes(capacity));
+        return serve_window.slotsHeld(sparse, self.sliding.len, capacity) * key_width * 2 + sparse * (index.Cache.tokenBytes(capacity) + index.Cache.groupBytes(capacity));
     }
 
     pub fn newCache(self: *Metal) !*Cache {
@@ -255,8 +254,7 @@ pub const Metal = struct {
             if (y) |v| v.deinit();
         };
         for (0..layers) |l| {
-            const slots = if (self.sliding[l]) serve_window.capacity(self.capacity) else self.capacity;
-            kv[l] = try self.device.buffer(@as(usize, slots) * key_width * 2, opts);
+            kv[l] = try self.device.buffer(serve_window.bytes(self, l), opts);
             if (!self.sliding[l]) {
                 tk[l] = try self.device.buffer(index.Cache.tokenBytes(self.capacity), opts);
                 gk[l] = try self.device.buffer(index.Cache.groupBytes(self.capacity), opts);
@@ -269,10 +267,9 @@ pub const Metal = struct {
         defer pool.pop();
         const cb = self.queue.commandBuffer();
         const blit = cb.blit();
-        for (0..layers) |l| {
-            blit.fill(kv[l], 0, kv[l].length(), 0);
-            if (tk[l]) |b| blit.fill(b, 0, index.Cache.tokenBytes(self.capacity), 0);
-            if (gk[l]) |b| blit.fill(b, 0, index.Cache.groupBytes(self.capacity), 0);
+        for (kv, tk, gk) |k, t, x| {
+            blit.fill(k, 0, k.length(), 0);
+            for ([_]?mtl.Buffer{ t, x }) |o| if (o) |b| blit.fill(b, 0, b.length(), 0);
         }
         blit.end();
         cb.commit();
@@ -400,6 +397,8 @@ pub const Metal = struct {
             .drafts = self.draft.drafts(),
             .window_costs = &self.costs,
             .mtp_step_ms = self.draft_ms,
+            .fixed_draft_block = true,
+            .plain_guard = true,
             .max_streams = 1,
             .streams_exact = true,
         };
@@ -442,10 +441,12 @@ pub const Metal = struct {
             std.mem.sort(f64, &times, {}, std.sort.asc(f64));
             self.costs[width - 1] = .{ .width = @intCast(width), .ms = 1000 * times[1] };
         }
-        try self.runDraft(c, c.anchor, ids[1], 3); // the first draft compiles its pipelines
-        const t0 = mtl.clock.seconds();
-        try self.runDraft(c, c.anchor, ids[1], 3);
-        self.draft_ms = 1000 * (mtl.clock.seconds() - t0) / 3;
+        const most = self.draft.drafts(); // one block pass, whatever its depth; the first also compiles
+        for (0..2) |_| {
+            const t0 = mtl.clock.seconds();
+            try self.runDraft(c, c.anchor, ids[1], most);
+            self.draft_ms = 1000 * (mtl.clock.seconds() - t0) / @as(f64, @floatFromInt(most));
+        }
         // every page of the caches touched once, then kept for the first stream
         c.len = 0;
         c.hist.items.len = 0;

@@ -1,4 +1,4 @@
-// tf_hy4_group_scores on the tensor units: 16 heads by 32 groups a product, four rows sharing each block of keys.
+// tf_hy4_group_scores on the tensor units, 16 heads by 32 groups a product, and each block of 32 groups' best score.
 #include "../nax.h"
 using namespace metal;
 using namespace tfp;
@@ -10,6 +10,7 @@ struct Hy4RecallRow { uint group_base, token; };
                                         const device bfloat* head_weights [[buffer(2)]],
                                         const device Hy4RecallRow* rows [[buffer(3)]], device float* scores [[buffer(4)]],
                                         constant Hy4RecallShape& a [[buffer(5)]], constant float& head_scale [[buffer(6)]],
+                                        device float* tops [[buffer(7)]],
                                         uint2 tg [[threadgroup_position_in_grid]], uint sg [[simdgroup_index_in_threadgroup]],
                                         uint lane [[thread_index_in_simdgroup]]) {
     const short2 home = frag_home(ushort(lane));
@@ -51,6 +52,16 @@ struct Hy4RecallRow { uint group_base, token; };
             s[0] += simd_shuffle_xor(s[0], bit);
             s[1] += simd_shuffle_xor(s[1], bit);
         }
+        float best = -INFINITY;
+        for (short c = 0; c < 4; ++c) {
+            const uint col = home.x + TF_COL(c);
+            // a NaN keeps its block
+            if (g0 + col < closed[i] && !(s[0][c] <= best)) best = s[0][c];
+            if (g0 + 16 + col < closed[i] && !(s[1][c] <= best)) best = s[1][c];
+        }
+        const bool nan = simd_any(best != best);
+        best = simd_max(best);
+        if (lane == 0) tops[ulong(first + i) * ((a.score_groups + 31) / 32) + tg.x] = nan ? INFINITY : best;
         if (home.y != 0) continue;
         device float* out = scores + ulong(first + i) * a.score_groups + g0;
         for (short c = 0; c < 4; ++c) {

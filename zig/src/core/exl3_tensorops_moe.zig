@@ -172,7 +172,7 @@ fn mhalfIndex(bucket: usize) ?usize {
 }
 
 /// True when `a` and `b` hold the same per-expert halves, so a gate plan's buckets and ind fit `up` too.
-fn sameHalves(a: x3.View, b: x3.View, count: u32) bool {
+pub fn sameHalves(a: x3.View, b: x3.View, count: u32) bool {
     const bytes = @as(usize, count) * @sizeOf(x3.ExpertDescriptor);
     const la_len = a.buffer.length();
     const lb_len = b.buffer.length();
@@ -401,7 +401,7 @@ pub fn noteFallback() void {
 }
 
 /// One projection with an optional plan already built by an earlier call whose buckets match.
-fn encodeProjectionWithPlan(
+pub fn encodeProjectionWithPlan(
     p: *const Pipelines,
     e: mtl.ComputeEncoder,
     descriptors: x3.View,

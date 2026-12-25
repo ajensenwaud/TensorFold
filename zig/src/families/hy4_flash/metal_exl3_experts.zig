@@ -18,6 +18,8 @@ pub const Weights = struct {
     count: u32,
     /// Every matrix has a width the tensor units decode.
     grouped: bool = false,
+    /// Each expert's gate and up share a width, so they share a plan.
+    paired: bool = false,
 
     pub fn upload(owner: anytype, list: []const exl3.Expert) !Weights {
         if (list.len == 0 or list.len > 512) return error.BadHy4ExpertShape;
@@ -41,6 +43,7 @@ pub const Weights = struct {
             pairs[list.len + i] = try out.place(e.up, &at);
             out.down.slice(x3.ExpertDescriptor, list.len)[i] = try out.place(e.down, &at);
         }
+        out.paired = units.sameHalves(out.gates(), out.ups(), out.count);
         out.grouped = units.descriptorsSupported(out.gates(), out.count) and units.descriptorsSupported(out.ups(), out.count) and
             units.descriptorsSupported(.{ .buffer = out.down }, out.count);
         return out;
@@ -82,9 +85,11 @@ fn windowRows(picks: u32) u32 {
 
 /// Prompt rows from here on share each expert's decode on the tensor units (M5 and later); fewer run row by row.
 pub const grouped_rows: u32 = 64;
+/// The most rows of an expert one tile takes.
+const tile: u32 = 64;
 
-/// A drafted row must equal its plain one, so no launch shares work between rows.
-const alone: fast.encode.Options = .{ .direct = true };
+/// A drafted row must equal its plain one, so no launch shares work between rows; 32 columns a group is the quickest.
+const alone: fast.encode.Options = .{ .direct = true, .force_moe128 = false };
 
 pub const Scratch = struct {
     work: mtl.Buffer,
@@ -158,10 +163,10 @@ pub const Kernels = struct {
         const slots = c.rows * c.picks;
         const pairs: View = .{ .buffer = s.pairs };
         const ups = past(pairs, @as(usize, slots) * c.inner * 2);
-        units.encodeProjection(u, e, w.gates(), v.picks, v.x, pairs, c.rows, w.count, c.picks, c.width, c.inner, c.width, 0);
-        units.encodeProjection(u, e, w.ups(), v.picks, v.x, ups, c.rows, w.count, c.picks, c.width, c.inner, c.width, 0);
+        units.encodeProjectionWithPlan(u, e, w.gates(), v.picks, v.x, pairs, c.rows, w.count, c.picks, c.width, c.inner, c.width, 0, tile, false);
+        units.encodeProjectionWithPlan(u, e, w.ups(), v.picks, v.x, ups, c.rows, w.count, c.picks, c.width, c.inner, c.width, 0, tile, w.paired);
         self.activate(e, pairs, ups, v.act, slots, c);
-        units.encodeProjection(u, e, .{ .buffer = w.down }, v.picks, v.act, pairs, c.rows, w.count, c.picks, c.inner, c.width, c.inner, 1);
+        units.encodeProjectionWithPlan(u, e, .{ .buffer = w.down }, v.picks, v.act, pairs, c.rows, w.count, c.picks, c.inner, c.width, c.inner, 1, tile, false);
         e.setPipeline(self.widen);
         e.setBuffer(pairs.buffer, pairs.offset, 0);
         e.setBuffer(v.out.buffer, v.out.offset, 1);
