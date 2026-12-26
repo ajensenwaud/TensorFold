@@ -260,15 +260,13 @@ fn compactKv(set: glue.Set, l: Layer) bool {
     return if (set.mm) |mk| !mk.prompt_fixed_k else false;
 }
 
-/// One sequence's rows r0..r0 + rows at pos: latent and index keys written, dense then sparse attention into s.ol.
-pub fn attend(k: Kernels, stream: cuda.Stream, l: Layer, c: Caches, s: Scratch, r0: usize, rows: usize, pos: u64, host_pos: usize, nch: usize, part_rows: usize) !void {
-    const set = k.set;
+/// The scratch from row r0: where one sequence's rows of a shared pass start.
+pub fn from(l: Layer, s: Scratch, r0: usize) Scratch {
     const ix = l.index;
-    const kw_rows = ix.d + ix.heads;
-    var v = s; // the scratch from row r0
+    var v = s;
     v.dp += r0 * (l.q_lora + l.row()) * 2;
     v.lat += r0 * l.row() * 2;
-    v.ikr += r0 * kw_rows * 2;
+    v.ikr += r0 * (ix.d + ix.heads) * 2;
     v.igr += r0 * ix.d * 4;
     v.q += r0 * l.heads * l.qHead() * 2;
     v.qa += r0 * l.heads * l.row() * 2;
@@ -278,6 +276,15 @@ pub fn attend(k: Kernels, stream: cuda.Stream, l: Layer, c: Caches, s: Scratch, 
         v.tokens += r0 * ix.geom.width() * 4;
         v.counts += r0 * 4;
     }
+    return v;
+}
+
+/// One sequence's rows r0..r0 + rows at pos: latent and index keys written, dense then sparse attention into s.ol.
+pub fn attend(k: Kernels, stream: cuda.Stream, l: Layer, c: Caches, s: Scratch, r0: usize, rows: usize, pos: u64, host_pos: usize, nch: usize, part_rows: usize) !void {
+    const set = k.set;
+    const ix = l.index;
+    const kw_rows = ix.d + ix.heads;
+    const v = from(l, s, r0);
     try writeKeys(k, stream, l, c, v, rows, pos);
     try ropeQueries(set, stream, l, v, rows, pos);
     const t, const tk = try tables(l, c);

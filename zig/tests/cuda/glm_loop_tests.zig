@@ -87,7 +87,7 @@ const Shadow = struct {
         const c = &e.c;
         const r = f.ranks[0];
         const k: glm.dsa_block.Kernels = .{ .set = f.set(), .ops = f.m.ops() };
-        try glm.loop.keyLists(k, f.stream, r, x.layer, rows);
+        try glm.loop.keyLists(k, f.stream, r, .{ .st = r.st, .row0 = 0, .rows = rows }, x.layer, r.b.dsa);
         try f.stream.synchronize();
         const q = r.st.pos + rows - 1;
         const w = c.keyWidth() + c.loop.window;
@@ -330,4 +330,126 @@ pub fn run(gpu: Gpu, checkpoint: []const u8, refs: []const u8, layers_text: []co
         try steps(gpu, a, e, both, p, ids, drafts, &shadows);
         if (drafts == 0) check.pass("{s}: every key list of 140 steps reaches the rows written for it, layers {d} and {d}", .{ p.name, shadows[0].layer, shadows[1].layer });
     };
+}
+
+/// A stream's rows of one pass, and how many of them it keeps.
+const Rows = struct { slot: u32, ids: []const u32, keep: usize };
+
+/// The hidden rows one pass of `parts` leaves on `b`, each part kept; every held share is a rank of it.
+fn hiddenOf(gpu: Gpu, a: std.mem.Allocator, e: *glm.engine.Engine, b: *glm.forward.Buffers, parts: []const Rows) ![]const u16 {
+    const D = e.c.hidden;
+    try e.bind(parts[0].slot);
+    var one: [1]glm.forward.Rank = undefined;
+    var f = e.view(b, &one);
+    const ranks = try a.dupe(glm.forward.Rank, f.ranks);
+    var ids: std.ArrayList(i32) = .empty;
+    for (parts) |p| for (p.ids) |id| try ids.append(a, @intCast(id));
+    if (parts.len > 1) for (ranks, 0..) |*r, q| {
+        const segs = try a.alloc(glm.forward.Seg, parts.len);
+        var row0: usize = 0;
+        for (segs, parts) |*g, p| {
+            const s = e.seqs.items[p.slot].?;
+            g.* = .{ .st = if (q == 0) &s.st else &s.more[q - 1], .row0 = row0, .rows = p.ids.len };
+            row0 += p.ids.len;
+        }
+        r.segs = segs;
+    };
+    f.ranks = ranks;
+    try f.run(ids.items);
+    try e.stream.synchronize();
+    const out = try a.alloc(u16, ids.items.len * D);
+    try gpu.d.check(gpu.d.api.cuMemcpyDtoH_v2(out.ptr, b.hidden, out.len * 2), "cuMemcpyDtoH");
+    for (parts) |p| {
+        try e.bind(p.slot);
+        try e.view(b, &one).commit(p.keep);
+    }
+    return out;
+}
+
+/// `glm-loop-streams <ckpt>`: a pass over several streams gives each the rows it gets alone, byte for byte.
+pub fn streamsRun(gpu: Gpu, checkpoint: []const u8) !void {
+    var arena = std.heap.ArenaAllocator.init(gpu.gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var lib = try cuda.nccl.Library.open();
+    defer lib.close();
+    const comm = try @import("glm_lanes_tests.zig").openComm(gpu, &lib, 0, 1, "");
+    defer _ = lib.api.ncclCommDestroy(comm);
+    var problem: []const u8 = "";
+    var set = glm.ranks.Settings.read(&glm.ranks.environment, &problem) catch |err| {
+        std.debug.print("REFUSE {s}\n", .{problem});
+        return err;
+    };
+    set.pair = false;
+    const e = try glm.engine.Engine.init(gpu.gpa, gpu.io, gpu.d, gpu.ctx, checkpoint, &lib, comm, 0, 1, .{ .capacity = 8192, .mtp = false, .settings = set });
+    defer e.deinit();
+    // inside the window, across the picked width while the rounds run, past it, and across a move of the key rows
+    const lens = [_]usize{ 60, 2030, 2300, 2540 };
+    const n = lens.len;
+    var at: [n]usize = lens;
+    const token = struct {
+        fn of(stream: usize, i: usize) u32 {
+            return @intCast(100 + (i * 7919 + stream * 101 + i / 64 * 31) % 5000);
+        }
+        fn run(al: std.mem.Allocator, stream: usize, from: usize, rows: usize) ![]const u32 {
+            const out = try al.alloc(u32, rows);
+            for (out, from..) |*u, i| u.* = of(stream, i);
+            return out;
+        }
+    };
+    for (0..2 * n) |slot| { // each stream, then its twin
+        try e.bind(@intCast(slot));
+        try e.begin(null);
+        _ = try e.prefill(try token.run(a, slot % n, 0, lens[slot % n]), null, null, null);
+    }
+    const D = e.c.hidden;
+    var failed: usize = 0;
+    var compared: usize = 0;
+    for (0..24) |round| {
+        const many = 2 + round % (n - 1);
+        var parts: [n]Rows = undefined;
+        for (parts[0..many], 0..) |*p, i| {
+            const rows = 1 + (round + i) % 4;
+            p.* = .{ .slot = @intCast(i), .ids = try token.run(a, i, at[i], rows), .keep = 1 + (round * 7 + i) % rows };
+        }
+        const joint = try hiddenOf(gpu, a, e, &e.bd, parts[0..many]);
+        var row0: usize = 0;
+        for (parts[0..many], 0..) |p, i| {
+            const alone = try hiddenOf(gpu, a, e, &e.bd, &.{.{ .slot = @intCast(n + i), .ids = p.ids, .keep = p.keep }});
+            if (!std.mem.eql(u16, joint[row0 * D ..][0..alone.len], alone)) {
+                failed += 1;
+                std.debug.print("FAIL round {d}: stream {d} at {d}, {d} rows from row {d} of {d} streams' pass, differs from it alone\n", .{ round, i, at[i], p.ids.len, row0, many });
+            }
+            row0 += p.ids.len;
+            compared += p.ids.len;
+            at[i] += p.keep;
+        }
+    }
+    try check.expect(failed == 0, "{d} of the windows differ", .{failed});
+    check.pass("windows: {d} rows of 2 to {d} streams a pass equal each stream alone", .{ compared, n });
+    // prompt pieces: two fresh prompts in a pass, then one's rest past the picked width beside a third's start
+    const C = glm.engine.prompt_rows;
+    const plan = [_][2][3]usize{ .{ .{ 4, 0, C - 200 }, .{ 5, 0, 130 } }, .{ .{ 4, C - 200, 600 }, .{ 6, 0, 1100 } }, .{ .{ 5, 130, 40 }, .{ 4, C + 400, 900 } } };
+    for (0..2 * n) |slot| {
+        try e.bind(@intCast(slot));
+        try e.begin(null);
+    }
+    for (plan, 0..) |two, step| {
+        var parts: [2]Rows = undefined;
+        for (&parts, two) |*p, x| p.* = .{ .slot = @intCast(x[0] - 4), .ids = try token.run(a, x[0], x[1], x[2]), .keep = x[2] };
+        const joint = try hiddenOf(gpu, a, e, &e.bp, &parts);
+        var row0: usize = 0;
+        for (parts, two) |p, x| {
+            const alone = try hiddenOf(gpu, a, e, &e.bp, &.{.{ .slot = p.slot + @as(u32, n), .ids = p.ids, .keep = p.keep }});
+            var differ: usize = 0;
+            for (0..x[2]) |r| differ += @intFromBool(!std.mem.eql(u16, joint[(row0 + r) * D ..][0..D], alone[r * D ..][0..D]));
+            if (differ > 0) {
+                failed += 1;
+                std.debug.print("FAIL pieces {d}: prompt {d} rows {d}..{d}: {d} rows differ from it alone\n", .{ step, x[0], x[1], x[1] + x[2], differ });
+            }
+            row0 += x[2];
+        }
+    }
+    try check.expect(failed == 0, "{d} of the prompt pieces differ", .{failed});
+    check.pass("prompt pieces: three passes of two prompts equal each prompt alone", .{});
 }

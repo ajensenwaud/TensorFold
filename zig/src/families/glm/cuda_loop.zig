@@ -9,6 +9,7 @@ const fw = @import("cuda_forward.zig");
 const glue = @import("cuda_glue.zig");
 const latent = @import("cuda_latent.zig");
 const pieces_mod = @import("cuda_forward_pieces.zig");
+const shared = @import("cuda_shared.zig");
 const weights = @import("cuda_weights.zig");
 
 /// Rows each second key set holds: a prompt chunk's, the window before it and a verify window's rollback, and room.
@@ -62,13 +63,18 @@ pub const Keys = struct {
         return (key_rows + 1) * row; // a spare row, to start a whole number of rows from the layer's first cache
     }
 
-    pub fn init(d: *const cuda.Driver, c: *const cfg.Config) !?Keys {
-        if (!has(c)) return null;
-        const row = c.latentRow() * 2;
-        return .{ .buf = try cuda.DeviceBuffer.alloc(d, c.loop.body * stride(row)), .row = row };
+    /// Every set's bytes: they lie in the stream's arena, where an i32 row index reaches them from any first cache.
+    pub fn bytes(c: *const cfg.Config) usize {
+        return if (has(c)) c.loop.body * stride(c.latentRow() * 2) else 0;
     }
 
-    /// Bytes from `lc` to `p`: the driver may place either first.
+    /// The sets at `ptr`, `bytes` of the arena.
+    pub fn init(d: *const cuda.Driver, c: *const cfg.Config, ptr: u64) ?Keys {
+        if (!has(c)) return null;
+        return .{ .buf = .{ .d = d, .ptr = ptr, .len = bytes(c), .borrowed = true }, .row = c.latentRow() * 2 };
+    }
+
+    /// Bytes from `lc` to `p`, either first.
     fn apart(p: u64, lc: u64) !i64 {
         return (std.math.cast(i64, p) orelse return error.LoopKeysTooFar) - (std.math.cast(i64, lc) orelse return error.LoopKeysTooFar);
     }
@@ -210,14 +216,20 @@ pub fn pieced(f: *const fw.Forward, p: *const pieces_mod.Pieces, R: usize, cut: 
     }
 }
 
-/// Room in every sequence's second key sets for the pass's rows.
+/// The pass's sequences and their rows: a shared pass's segments, or its one sequence with every row.
+fn streams(r: fw.Rank, rows: usize, one: *[1]fw.Seg) []const fw.Seg {
+    if (r.segs.len > 0) return r.segs;
+    one[0] = .{ .st = r.st, .row0 = 0, .rows = rows };
+    return one;
+}
+
+/// Room in every sequence's second key sets for its rows of the pass.
 fn begin(f: *const fw.Forward, R: usize) !void {
     const loop = f.ranks[0].w.config.loop;
     const layers = f.ranks[0].w.layers.len;
-    for (f.ranks) |r| {
-        if (r.segs.len > 0) return error.LoopSetting;
-        try r.st.loop.?.ready(f.stream, r.st.caches[@min(loop.prelude, layers)..@min(loop.prelude + loop.body, layers)], r.st.pos, R);
-    }
+    var one: [1]fw.Seg = undefined;
+    for (f.ranks) |r| for (streams(r, R, &one)) |g|
+        try g.st.loop.?.ready(f.stream, g.st.caches[@min(loop.prelude, layers)..@min(loop.prelude + loop.body, layers)], g.st.pos, g.rows);
 }
 
 /// Pass `i`'s attention on the normed rows, up to its out_proj.
@@ -230,6 +242,7 @@ fn attend(f: *const fw.Forward, r: fw.Rank, i: u32, R: usize) !void {
     const a = r.w.layers[j].mixer.mla;
     if (looped and i >= loop.prelude + loop.body) return second(k, f.stream, a, r, j, R);
     const s = if (looped) r.b.loop.?.lists(c, r.b.dsa, j) else r.b.dsa;
+    if (r.segs.len > 0) return shared.attend(f, r, a, j, s, R);
     const nch = @min(latent.chunksFor(r.st.pos + R), r.b.nch);
     try dsa_block.body(k, f.stream, a, r.st.caches[j], s, r.b.normed, c.hidden, R, r.st.pos_dev, r.st.pos, nch, r.b.part_rows);
 }
@@ -254,39 +267,43 @@ fn resolve(f: *const fw.Forward, R: usize) !void {
 /// The attention of a looped layer's second cycle up to its out_proj.
 fn second(k: dsa_block.Kernels, stream: cuda.Stream, layer: dsa_block.Layer, r: fw.Rank, j: u32, rows: usize) !void {
     const c = &r.w.config;
-    const st = r.st;
     const s = r.b.dsa;
     var l = layer;
     l.index.own = false; // it reads the first cycle's picks, and keeps no index keys
     try dsa_block.prepareKernels(k, stream, l, s, r.b.normed, c.hidden, rows, false);
     dsa_block.windowMark(k, stream, .project);
-    const first = st.caches[j].lc;
-    const keys = &st.loop.?;
-    const set = try keys.at(j - c.loop.prelude, first);
-    const own: dsa_block.Caches = .{ .lc = set -% keys.base * keys.row, .ik = 0, .ig = 0, .pk = 0, .pk_rows = 0 };
-    try dsa_block.writeLatent(k.set, stream, l, own, s, .{}, st.pos_dev, rows);
-    try dsa_block.ropeQueries(k.set, stream, l, s, rows, st.pos_dev);
-    try keyLists(k, stream, r, j, rows);
-    try latent.sparseAttentionFormat(k.set, stream, s.qa, first, 0, .{}, s.tokens, s.counts, c.keyWidth() + c.loop.window, s.partials, s.ol, rows, l.heads, l.row(), l.scale());
+    var one: [1]fw.Seg = undefined;
+    for (streams(r, rows, &one)) |g| {
+        const v = dsa_block.from(l, s, g.row0);
+        const first = g.st.caches[j].lc;
+        const keys = &g.st.loop.?;
+        const set = try keys.at(j - c.loop.prelude, first);
+        const own: dsa_block.Caches = .{ .lc = set -% keys.base * keys.row, .ik = 0, .ig = 0, .pk = 0, .pk_rows = 0 };
+        try dsa_block.writeLatent(k.set, stream, l, own, v, .{}, g.st.pos_dev, g.rows);
+        try dsa_block.ropeQueries(k.set, stream, l, v, g.rows, g.st.pos_dev);
+        try keyLists(k, stream, r, g, j, v);
+        try latent.sparseAttentionFormat(k.set, stream, v.qa, first, 0, .{}, v.tokens, v.counts, c.keyWidth() + c.loop.window, v.partials, v.ol, g.rows, l.heads, l.row(), l.scale());
+    }
     dsa_block.windowMark(k, stream, .attend);
     try latent.expandV(k.set, stream, s.ol, l.wv, s.vn, rows, l.heads, l.dv, l.lw);
 }
 
-/// Looped layer `j`'s second cycle's key lists for the pass's rows into the scratch's token lists (tf_glm_loop_tokens).
-pub fn keyLists(k: dsa_block.Kernels, stream: cuda.Stream, r: fw.Rank, j: u32, rows: usize) !void {
+/// Looped layer `j`'s second cycle's key lists for one sequence's rows into `s`'s token lists (tf_glm_loop_tokens).
+pub fn keyLists(k: dsa_block.Kernels, stream: cuda.Stream, r: fw.Rank, g: fw.Seg, j: u32, s: dsa_block.Scratch) !void {
+    try (try listsOf(r, g, j, s)).write(k.ops, stream, g.rows);
+}
+
+fn listsOf(r: fw.Rank, g: fw.Seg, j: u32, s: dsa_block.Scratch) !Lists {
     const c = &r.w.config;
-    const st = r.st;
-    const s = r.b.dsa;
-    const picked = r.b.loop.?.lists(c, s, j);
-    const first = st.caches[j].lc;
-    const keys = &st.loop.?;
+    const picked = r.b.loop.?.lists(c, r.b.dsa, j);
+    const first = g.st.caches[j].lc;
+    const keys = &g.st.loop.?;
     const set = try keys.at(j - c.loop.prelude, first);
     const w = c.keyWidth();
     // without a chosen list the first cycle attended every key
-    const chosen = dsa_block.sparseRows(r.w.layers[j].mixer.mla, st.pos, rows);
+    const chosen = dsa_block.sparseRows(r.w.layers[j].mixer.mla, g.st.pos, g.rows);
     const shift = @divExact(try Keys.apart(set, first), @as(i64, @intCast(keys.row))) - @as(i64, @intCast(keys.base));
-    const lists: Lists = .{ .picks = if (chosen) picked.tokens else 0, .picked = if (chosen) picked.counts else 0, .w = w, .pos = st.pos_dev, .shift = shift, .window = c.loop.window, .tokens = s.tokens, .counts = s.counts };
-    try lists.write(k.ops, stream, rows);
+    return .{ .picks = if (chosen) picked.tokens + g.row0 * w * 4 else 0, .picked = if (chosen) picked.counts + g.row0 * 4 else 0, .w = w, .pos = g.st.pos_dev, .shift = shift, .window = c.loop.window, .tokens = s.tokens, .counts = s.counts };
 }
 
 /// One launch of the second cycle's key lists: `picks` and `picked` are zero where the first cycle attended every key.
@@ -383,4 +400,47 @@ test "GLM-5.4 config: a second key set lies whole rows from its first cache, eit
         try std.testing.expect(p >= k.buf.ptr + i * Keys.stride(row) and p + key_rows * row <= k.buf.ptr + (i + 1) * Keys.stride(row));
     };
     try std.testing.expectError(error.LoopKeysTooFar, k.at(0, 0x4000_0000_0000));
+}
+
+test "GLM-5.4 config: each stream of a shared pass reads its own second keys, position and picks" {
+    const t = std.testing;
+    const row = 1152;
+    var layers: [3]weights.Layer = undefined;
+    for (&layers) |*l| l.mixer = .{ .mla = undefined };
+    for (&layers) |*l| l.mixer.mla.dense_limit = 2048;
+    var w: weights.Weights = .{ .gpa = t.allocator, .config = .{ .layers = 3, .dsa = true, .loop = .{ .prelude = 1, .body = 2 } }, .share = undefined, .layers = &layers };
+    w.config.shared.set(2);
+    const width = w.config.keyWidth();
+    var b: fw.Buffers = undefined;
+    b.dsa = undefined;
+    b.dsa.tokens = 0x100000;
+    b.dsa.counts = 0x200000;
+    b.loop = .{ .buf = undefined, .picks = 0x300000, .picked = 0x400000, .input = 0, .rows = 8 };
+    var st: [2]fw.State = undefined;
+    var caches: [2][3]dsa_block.Caches = undefined;
+    for (&st, &caches, 0..) |*s, *c, i| {
+        for (c, 0..) |*x, j| x.* = .{ .lc = 0x10_000000 * (i + 1) + j * 0x1_000000, .ik = 0, .ig = 0, .pk = 0, .pk_rows = 0 };
+        s.caches = c;
+        s.pos = if (i == 0) 5000 else 40; // past the picked width, and inside it
+        s.pos_dev = 0x500 + i * 4;
+        s.loop = .{ .buf = .{ .ptr = 0x90_000000 + i * 0x1_000000, .len = 2 * Keys.stride(row), .d = undefined }, .row = row, .base = if (i == 0) 3000 else 0 };
+    }
+    const segs = [_]fw.Seg{ .{ .st = &st[0], .row0 = 0, .rows = 3 }, .{ .st = &st[1], .row0 = 3, .rows = 2 } };
+    const r: fw.Rank = .{ .w = &w, .st = &st[0], .b = &b, .segs = &segs };
+    var one: [1]fw.Seg = undefined;
+    try t.expectEqual(@as(usize, 2), streams(r, 5, &one).len);
+    const solo = streams(.{ .w = &w, .st = &st[1], .b = &b }, 5, &one);
+    try t.expect(solo.len == 1 and solo[0].st == &st[1] and solo[0].row0 == 0 and solo[0].rows == 5);
+    for (segs, 0..) |g, i| {
+        const x = try listsOf(r, g, 2, b.dsa); // layer 2 reads layer 1's picks
+        try t.expectEqual(st[i].pos_dev, x.pos);
+        const at = @as(i64, @intCast(st[i].caches[2].lc)) + (x.shift + @as(i64, @intCast(st[i].loop.?.base))) * row;
+        try t.expectEqual(@as(i64, @intCast(try st[i].loop.?.at(1, st[i].caches[2].lc))), at);
+        try t.expectEqual(if (i == 0) b.loop.?.picks else 0, x.picks);
+        try t.expectEqual(if (i == 0) b.loop.?.picked else 0, x.picked);
+    }
+    st[1].pos = 5000;
+    const x = try listsOf(r, segs[1], 2, b.dsa);
+    try t.expectEqual(b.loop.?.picks + 3 * width * 4, x.picks);
+    try t.expectEqual(b.loop.?.picked + 3 * 4, x.picked);
 }

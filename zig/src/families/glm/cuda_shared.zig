@@ -77,22 +77,29 @@ pub fn mixer(f: *const fw.Forward, r: fw.Rank, l: weights.Layer, li: usize, di: 
             if (out) |o| try kda_block.fill(f.set(), f.stream, k, s, 0, rows, o);
         },
         .mla => |a| {
-            var sparse_any = false;
-            for (r.segs) |g| sparse_any = sparse_any or dsa_block.sparseRows(a, g.st.pos, g.rows);
-            try dsa_block.prepareKernels(.{ .set = f.set(), .ops = f.m.ops(), .columns = f.dsaColumns(r) }, f.stream, a, b.dsa, b.normed, c.hidden, rows, sparse_any);
-            var pre: [fw.window_rows]index_share.Pre = @splat(.{});
-            if (sparse_any) try index_share.share(f, r, a, di, pre[0..r.segs.len]);
-            for (r.segs, pre[0..r.segs.len]) |g, p| {
-                const nch = @min(latent.chunksFor(g.st.pos + g.rows), b.nch);
-                var ds = b.dsa;
-                if (p.nb > 0) { // TF_GLM_INDEX_SHARE: this stream's rows of its run's launch, their first blocks in place
-                    ds.select.pre_scores = b.dsa.select.scores + p.at * 4;
-                    ds.select.pre_nb = p.nb;
-                }
-                try dsa_block.attend(.{ .set = f.set(), .ops = f.m.ops(), .columns = f.dsaColumns(r) }, f.stream, a, g.st.caches[di], ds, g.row0, g.rows, g.st.pos_dev, g.st.pos, nch, b.part_rows);
-            }
-            try latent.expandV(f.set(), f.stream, b.dsa.ol, a.wv, b.dsa.vn, rows, a.heads, a.dv, a.lw);
+            try attend(f, r, a, di, b.dsa, rows);
             if (out) |o| try dsa_block.fill(f.set(), f.stream, a, b.dsa, 0, rows, o);
         },
     }
+}
+
+/// Each segment's rows of a DSA layer on its own cache `di`, up to the layer's out_proj; `s` says where the lists go.
+pub fn attend(f: *const fw.Forward, r: fw.Rank, a: dsa_block.Layer, di: usize, s: dsa_block.Scratch, rows: usize) !void {
+    const b = r.b;
+    const k: dsa_block.Kernels = .{ .set = f.set(), .ops = f.m.ops(), .columns = f.dsaColumns(r) };
+    var sparse_any = false;
+    for (r.segs) |g| sparse_any = sparse_any or dsa_block.sparseRows(a, g.st.pos, g.rows);
+    try dsa_block.prepareKernels(k, f.stream, a, s, b.normed, r.w.config.hidden, rows, sparse_any);
+    var pre: [fw.window_rows]index_share.Pre = @splat(.{});
+    if (sparse_any) try index_share.share(f, r, a, di, pre[0..r.segs.len]);
+    for (r.segs, pre[0..r.segs.len]) |g, p| {
+        const nch = @min(latent.chunksFor(g.st.pos + g.rows), b.nch);
+        var ds = s;
+        if (p.nb > 0) { // TF_GLM_INDEX_SHARE: this stream's rows of its run's launch, their first blocks in place
+            ds.select.pre_scores = s.select.scores + p.at * 4;
+            ds.select.pre_nb = p.nb;
+        }
+        try dsa_block.attend(k, f.stream, a, g.st.caches[di], ds, g.row0, g.rows, g.st.pos_dev, g.st.pos, nch, b.part_rows);
+    }
+    try latent.expandV(k.set, f.stream, s.ol, a.wv, s.vn, rows, a.heads, a.dv, a.lw);
 }
