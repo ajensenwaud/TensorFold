@@ -28,6 +28,8 @@ Add config_fields.Family.intValue and adopt shared typed config decoding across 
 
 Preserve shared_most draft limit when requested lane depth cannot apply to drafter
 
+- Qwen4 CUDA: add a default-off split recurrent-frame layout with accepted-prefix replay and generation-tagged rollback projections (#11124).
+
 perf(cuda): remove pinned double-copy and sync H2D stalls across Nemotron, Gemma 4, and DeepSeek-V4.1
 
 cuda: wire GB10 WFE waits and eliminate DSV4.1 greedy pinned double-copy
