@@ -121,3 +121,16 @@ test "Qwen4 TFQ admission: --parallel 1 alone frees the head; --prompt-cache-gib
     // --no-thinking is a server default for replies: the engine's open options carry nothing about thinking
     inline for (@typeInfo(@import("core").api.Open).@"struct".field_names) |name| try t.expect(std.mem.indexOf(u8, name, "think") == null);
 }
+
+test "Qwen4 dense admission: grouped TFQ5 scratch is never planned for zero experts" {
+    const G = struct {
+        pub fn tfq5ScratchBytes(_: *const cfg.Config, _: usize) !usize {
+            return error.UnexpectedRoutedScratch;
+        }
+    };
+    var p: cfg.Problem = .{};
+    var c = try cfg.parse(a, @embedFile("fixtures/native-dense.json"), &p);
+    defer c.deinit();
+    const o: admission.Options = .{ .capacity = 32, .window = 16, .streams = 2, .budget = std.math.maxInt(u64) };
+    try t.expectEqual(@as(usize, 0), try @import("moe_quant.zig").residentBytes(G, a, t.io, "", &c, o, &p));
+}
