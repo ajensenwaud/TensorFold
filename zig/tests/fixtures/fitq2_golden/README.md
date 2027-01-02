@@ -47,3 +47,19 @@ Cross-checked independently between the Zig decoder (`zig/src/core/fitq2_codes.z
 | `m.fq4` | `fq4` | `[32, 32]` | `abdbc08257b4a2de7d5e6329bf8f013ac42725c7cfef9ea3a1e4f4ad309a6bd7` |
 | `m.fq6` | `fq6` | `[16, 16]` | `dbea61ff51fab518a52c7f63ae4052b5be85138a3833ac44ed359734512beab1` |
 | `m.plain8` | `plain8` | `[16, 16]` | `e9187e97737dc89d03ab341994e730939a6c3a9cdfe92227d14a29db7438315b` |
+
+## `rows8/`
+
+The 8-bit records outside a model's experts, written by fitq's own writer (Morrowmake/fitq `8180876`) from random data, for `zig/src/families/hy4_flash/fitq2_dense_test.zig`:
+
+- `model.embed_tokens.weight` (`plain8`, `[32, 128]`, no rotation, scales exact in BF16) and its values, `want.embed` (`exact`, `F32`)
+- `model.layers.0.engram_layer.multi_head_embedding.embedding.weight` (`int8row`, `[10, 96]`, one row of zeros) and its values, `want.table` (`exact`, `BF16`)
+- `fine.weight` (scales of 1/3) and `turned.weight` (`rot_in = 128`), which the Hy4 reader refuses
+
+| File | Bytes | SHA-256 |
+| --- | ---: | --- |
+| `rows8/config.json` | 186 | `571ee79ae63a522fb1fe1eeb5acd904fc23f29749c95b6f4c67963d7f644c552` |
+| `rows8/fitq_manifest.json` | 2729 | `d2de3613b6900ac2dd25d1677f0ad0dc0af5a691893b2f957496772dcf0c42f2` |
+| `rows8/model-00001-of-00002.safetensors` | 32768 | `93c5b68ffd8e37ee92ff6b03455c7bda80a9032d3fdb8b4e89034b36d805c05a` |
+| `rows8/model-00002-of-00002.safetensors` | 16384 | `b752519416fd4c26290002eb74d964ecb6d8248922a7d61acb8ae58ae3711f46` |
+| `rows8/model.safetensors.index.json` | 919 | `628e6f435877d33e8c5db9e1fb3ac6cf6cdfb575eed889808b2cbf5e91c28d8b` |

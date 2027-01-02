@@ -4,6 +4,7 @@ const core = @import("core");
 const loader = @import("loader.zig");
 const mla = @import("mla_weights.zig");
 const exl3 = @import("exl3_weights.zig");
+const fitq2_dense = @import("fitq2_dense.zig");
 
 const Affine = core.quant.mlx.Host;
 const Tensor = core.checkpoint_host.Tensor;
@@ -126,8 +127,13 @@ pub fn affine(model: *loader.Loaded, key: []const u8, dims: []const usize) !Affi
     @memcpy(shape[0..dims.len], dims);
     const k = dims[dims.len - 1];
     if (k == 0 or k % group != 0) return error.BadHy4ProjectionWidth;
+    const weight = try std.fmt.bufPrint(&name, "{s}.weight", .{key});
+    if (try fitq2_dense.find(&model.checkpoint, weight)) |r| {
+        if (dims.len != 2) return error.BadHy4ProjectionWidth;
+        return fitq2_dense.affine(model.staged.allocator(), r, dims[0], k, model.bits);
+    }
     shape[dims.len - 1] = k * model.bits / 32;
-    const words = try model.checkpoint.expect(try std.fmt.bufPrint(&name, "{s}.weight", .{key}), .u32, shape[0..dims.len]);
+    const words = try model.checkpoint.expect(weight, .u32, shape[0..dims.len]);
     shape[dims.len - 1] = k / group;
     return .{
         .words = words,

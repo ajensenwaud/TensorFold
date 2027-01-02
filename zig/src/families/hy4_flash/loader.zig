@@ -5,6 +5,7 @@ const config = @import("config.zig");
 const weights = @import("weights.zig");
 const exl3_weights = @import("exl3_weights.zig");
 const engram_rows = @import("engram_rows.zig");
+const fitq2_dense = @import("fitq2_dense.zig");
 
 pub const Attention = enum { target, draft };
 
@@ -15,6 +16,8 @@ pub const Loaded = struct {
     experts: weights.ExpertFormat,
     /// The backbone's dense projections are EXL3 tuples; whatever has none is BF16.
     exl3_dense: bool = false,
+    /// What `fitq2_dense.affine` makes of a FITQ 2.0 matrix, until the GPU has its copy (`dropStaged`).
+    staged: std.heap.ArenaAllocator,
 
     pub fn open(a: std.mem.Allocator, io: std.Io, directory: []const u8) !Loaded {
         const config_path = try std.fs.path.join(a, &.{ directory, "config.json" });
@@ -23,27 +26,32 @@ pub const Loaded = struct {
         defer a.free(text);
         const parsed = try config.parse(a, text);
         errdefer parsed.deinit();
-        const bits: u8 = if (parsed.value.quantization) |q| blk: {
-            if (q.group_size != 64 or !std.mem.eql(u8, q.mode, "affine") or (q.bits != 4 and q.bits != 6 and q.bits != 8))
-                return error.UnsupportedHy4Affine;
-            break :blk q.bits;
-        } else 16;
         const is_fitq2 = try core.fitq.v2.isDir(io, directory);
         var checkpoint = if (is_fitq2)
             try core.checkpoint_host.fitq_model.open(a, io, directory)
         else
             try core.Checkpoint.openModel(a, io, directory);
         errdefer checkpoint.close();
+        const bits: u8 = if (parsed.value.quantization) |q| blk: {
+            if (q.group_size != 64 or !std.mem.eql(u8, q.mode, "affine") or (q.bits != 4 and q.bits != 6 and q.bits != 8))
+                return error.UnsupportedHy4Affine;
+            break :blk q.bits;
+        } else try fitq2_dense.bits(&checkpoint) orelse 16;
         const experts: weights.ExpertFormat = if (is_fitq2)
             .fitq2
         else
             try expertFormat(&checkpoint, parsed.value.text_config, bits);
-        var validation: Validation = .{ .checkpoint = &checkpoint };
+        var validation: Validation = .{ .checkpoint = &checkpoint, .bits = bits };
         try weights.check(&validation, parsed.value, bits, experts);
-        return .{ .config = parsed, .checkpoint = checkpoint, .bits = bits, .experts = experts, .exl3_dense = validation.dense };
+        return .{ .config = parsed, .checkpoint = checkpoint, .bits = bits, .experts = experts, .exl3_dense = validation.dense, .staged = .init(a) };
+    }
+
+    pub fn dropStaged(self: *Loaded) void {
+        _ = self.staged.reset(.free_all);
     }
 
     pub fn close(self: *Loaded) void {
+        self.staged.deinit();
         self.checkpoint.close();
         self.config.deinit();
         self.* = undefined;
@@ -96,10 +104,12 @@ fn expertFormat(source: anytype, t: config.Text, bits: u8) !weights.ExpertFormat
 
 const Validation = struct {
     checkpoint: *core.Checkpoint,
+    bits: u8,
     /// A BF16 weight was found stored as an EXL3 tuple.
     dense: bool = false,
 
     pub fn expect(self: *Validation, name: []const u8, format: weights.DType, shape: []const usize) !void {
+        if (try fitq2_dense.answers(self.checkpoint, name, shape, self.bits)) return;
         if (format == .bf16 and shape.len == 2 and try self.trellis(name, shape)) return;
         const dtype: core.checkpoint_host.DType = switch (format) {
             inline else => |tag| @field(core.checkpoint_host.DType, @tagName(tag)),

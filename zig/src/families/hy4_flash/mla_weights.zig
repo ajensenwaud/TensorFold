@@ -106,16 +106,11 @@ pub fn read(a: std.mem.Allocator, model: *loader.Loaded, kind: loader.Attention,
                 const selected = try core.quant.slice.takeRows(a, raw, &.{span});
                 return splitBf16(a, selected.bytes, range.count);
             }
-            const word_count = latent * @as(usize, model.bits) / 32;
-            const words = try model.checkpoint.expect(weight_key, .u32, &.{ rows, word_count });
-            const scale_key = try std.fmt.bufPrint(&name, "{s}.scales", .{base});
-            const scales = try model.checkpoint.expect(scale_key, .bf16, &.{ rows, latent / 64 });
-            const bias_key = try std.fmt.bufPrint(&name, "{s}.biases", .{base});
-            const biases = try model.checkpoint.expect(bias_key, .bf16, &.{ rows, latent / 64 });
-            const w_rows = try core.quant.slice.takeRows(a, words, &.{span});
-            const s_rows = try core.quant.slice.takeRows(a, scales, &.{span});
-            const b_rows = try core.quant.slice.takeRows(a, biases, &.{span});
-            const dequant = try core.quant.mlx.dequant(a, w_rows, s_rows, b_rows, 64);
+            const m = try @import("rank_weights.zig").affine(model, base, &.{ rows, latent });
+            const w_rows = try core.quant.slice.takeRows(a, m.words, &.{span});
+            const s_rows = try core.quant.slice.takeRows(a, m.scales, &.{span});
+            const b_rows = try core.quant.slice.takeRows(a, m.biases, &.{span});
+            const dequant = try core.quant.mlx.dequant(a, w_rows, s_rows, b_rows, m.group);
             defer a.free(dequant);
             var out = try split(a, .{ .fp32 = dequant }, range.count);
             errdefer out.deinit(a);

@@ -213,9 +213,18 @@ pub const Store = struct {
     last_shard: usize = 0,
 
     pub fn open(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) !*Store {
+        return openWith(gpa, io, dir, true);
+    }
+
+    /// For a folder whose every byte the loader has just checked: its layout is checked again, its hashes are not.
+    pub fn openChecked(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) !*Store {
+        return openWith(gpa, io, dir, false);
+    }
+
+    fn openWith(gpa: std.mem.Allocator, io: std.Io, dir: []const u8, hashes: bool) !*Store {
         raiseNofileLimit();
         var why: fitq.Why = .{};
-        var container = fitq2.open(gpa, io, dir, .{ .why = &why, .check_config = true, .verify_payload = true }) catch |err| {
+        var container = fitq2.open(gpa, io, dir, .{ .why = &why, .check_config = true, .verify_payload = hashes }) catch |err| {
             if (!builtin.is_test and why.text().len > 0) std.log.warn("hy4 fitq2: {s}/{s}: {s}", .{ dir, fitq2.manifest_filename, why.text() });
             return err;
         };

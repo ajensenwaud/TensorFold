@@ -128,10 +128,12 @@ const Upload = struct {
     fitq2_store: ?*fitq2.Store,
 
     pub fn uploadHead(self: Upload) !Head {
+        defer self.host.dropStaged();
         return Head.upload(self.a, self.device, try weights.Head.read(self.host, 1), self.linears);
     }
 
     pub fn uploadBlock(self: Upload, i: u32) !Block {
+        defer self.host.dropStaged();
         return Block.upload(self.a, self.device, self.host, i, self.tensors, self.fitq2_store);
     }
 };
@@ -156,7 +158,7 @@ pub const Model = struct {
         errdefer common.deinit();
         if (host.exl3_dense) common.exl3 = try @import("metal_exl3_linears.zig").Kernels.load(device);
         if (host.experts == .exl3 or host.experts == .bf16 or host.experts == .fitq2) if (common.projections.nax) |*n| try n.loadLists(a, device);
-        const fitq2_store: ?*fitq2.Store = if (host.experts == .fitq2) try fitq2.Store.open(a, io, dir) else null;
+        const fitq2_store: ?*fitq2.Store = if (host.experts == .fitq2) try fitq2.Store.openChecked(a, io, dir) else null;
         errdefer if (fitq2_store) |s| s.deinit();
         var route = try routed.Kernels.loadForModel(a, device, t, host.bits, host.experts);
         errdefer route.deinit();

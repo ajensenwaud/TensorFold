@@ -77,6 +77,13 @@ fn checkEntryValues(comptime Refusal: type, comptime refuse: anytype, ent: anyty
         while (i < r.parts.s_row.len) : (i += 4) if (!codes.isNormalPositiveF32(std.mem.readInt(u32, r.parts.s_row[i..][0..4], .little)))
             return refuse(why, error.BadRowScale, "tensors['{s}'].parts['s_row']: row {d} not normal positive FP32", .{ r.name, i / 4 });
     }
+    if (r.kind == .int8row) {
+        var i: usize = 0;
+        while (i < r.parts.scale.len) : (i += 2) {
+            const v: f16 = @bitCast(std.mem.readInt(u16, r.parts.scale[i..][0..2], .little));
+            if (!std.math.isFinite(v) or v == 0) return refuse(why, error.BadRowScale, "tensors['{s}'].parts['scale']: row {d} zero or not finite", .{ r.name, i / 2 });
+        }
+    }
     for ([_][]const u8{ "out_signs", "bits" }) |pn| {
         const s = if (std.mem.eql(u8, pn, "out_signs")) r.parts.out_signs else r.parts.bits;
         if (s.len > 0 and r.shape[0] % 32 != 0 and std.mem.readInt(u32, s[s.len - 4 ..][0..4], .little) >> @intCast(r.shape[0] % 32) != 0)

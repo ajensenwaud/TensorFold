@@ -95,6 +95,13 @@ pub const Layer = struct {
                     const rows = try b.upload(t.rows.bytes);
                     t.rows.bytes = rows.slice(u8, t.rows.bytes.len);
                 },
+                .fitq2 => |*t| {
+                    if (where == .gpu) return error.Hy4Fitq2TableDecodesOnTheHost;
+                    for ([_]*core.checkpoint_host.Tensor{ &t.codes, &t.scales }) |part| {
+                        const copy = try b.upload(part.bytes);
+                        part.bytes = copy.slice(u8, part.bytes.len);
+                    }
+                },
             },
         }
         for (&out.key, w.key) |*dst, src| dst.* = try b.linear(src.key, use_tensors);

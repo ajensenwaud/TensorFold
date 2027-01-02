@@ -4,17 +4,20 @@ const root = "model.layers.{d}.engram_layer.";
 
 /// Collect every mapped dependency before the first eviction, including tables in later blocks.
 pub fn retained(a: std.mem.Allocator, checkpoint: anytype, layers: []const u32, mapped_tables: bool, bf16_tables: bool) ![][]const u8 {
-    const suffixes = [_][]const u8{
-        "lookup_table",
-        "multi_head_embedding.embedding.weight",
-        "multi_head_embedding.embedding.scales",
-        "multi_head_embedding.embedding.biases",
+    const table = "multi_head_embedding.embedding.";
+    const affine = [_][]const u8{ "lookup_table", table ++ "weight", table ++ "scales", table ++ "biases" };
+    // a FITQ 2.0 table's codes and row scales, by their names in its shards
+    const rows8 = [_][]const u8{ "lookup_table", table ++ "weight.q", table ++ "weight.scales" };
+    const fitq2_tables = mapped_tables and !bf16_tables and layers.len != 0 and blk: {
+        var name: [160]u8 = undefined;
+        break :blk checkpoint.has(try std.fmt.bufPrint(&name, root ++ "{s}", .{ layers[0] - 1, rows8[1] }));
     };
-    const count: usize = if (!mapped_tables) 1 else if (bf16_tables) 2 else suffixes.len;
+    const suffixes: []const []const u8 = if (fitq2_tables) &rows8 else if (!mapped_tables) affine[0..1] else if (bf16_tables) affine[0..2] else &affine;
+    const count = suffixes.len;
     const keep = try a.alloc([]const u8, layers.len * count);
     errdefer a.free(keep);
     for (layers, 0..) |layer, i| {
-        for (suffixes[0..count], 0..) |suffix, j| {
+        for (suffixes, 0..) |suffix, j| {
             var name: [160]u8 = undefined;
             var full = try std.fmt.bufPrint(&name, root ++ "{s}", .{ layer - 1, suffix });
             // an EXL3 table's rows stand where a BF16 table's weight does

@@ -6,6 +6,7 @@ const engram_rows = @import("engram_rows.zig");
 const loader = @import("loader.zig");
 
 test {
+    _ = @import("fitq2_dense_test.zig");
     _ = @import("config.zig");
     _ = @import("route_window.zig");
     _ = @import("greedy_key.zig");

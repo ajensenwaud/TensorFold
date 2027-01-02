@@ -300,7 +300,7 @@ fn parseRecordV2(a: Allocator, name: []const u8, node: json.Node, tensors: json.
     const members = node.object() orelse return refuse(why, error.BadFieldType, "tensors['{s}']: not object", .{name});
     const kt = try reqStr(node, "kind", name, why);
     const kind = check.Kind.parse(kt) orelse return refuse(why, error.UnknownKind, "tensors['{s}'].kind: unknown '{s}'", .{ name, kt });
-    if (kind == .int8row or kind == .packedrow) return refuse(why, error.UnknownKind, "tensors['{s}'].kind: '{s}' not in FITQ 2.0", .{ name, kt });
+    if (kind == .packedrow) return refuse(why, error.UnknownKind, "tensors['{s}'].kind: '{s}' not in FITQ 2.0", .{ name, kt });
     for (members) |m| if (!allowedKeyV2(kind, m.key)) return refuse(why, error.UnknownRecordKey, "tensors['{s}']: unknown key '{s}'", .{ name, m.key });
     var r: check.Record = .{ .name = name, .kind = kind, .layer = (try reqField(node, "layer", name, why)).int() orelse return refuse(why, error.BadFieldType, "tensors['{s}'].layer: not int", .{name}), .role = try reqStr(node, "role", name, why), .rank = 0, .shape = @splat(1) };
     try check.parseShape(&r, node, why);
@@ -316,6 +316,7 @@ fn parseRecordV2(a: Allocator, name: []const u8, node: json.Node, tensors: json.
             r.s_row_f32 = true;
             if (node.get("effort")) |ef| r.effort = ef.string() orelse return refuse(why, error.BadFieldType, "tensors['{s}'].effort: not string", .{name});
         },
+        .int8row => if (r.rank != 2 or r.shape[0] == 0 or r.shape[1] == 0) return refuse(why, error.BadShape, "tensors['{s}'].shape: not [R, d] with R, d >= 1", .{name}),
         .exact => try check.checkExact(&r, node, why),
         .signs => try check.checkSigns(&r, node, why),
         else => unreachable,
@@ -411,6 +412,7 @@ fn checkPartEntry(r: *const check.Record, logical: []const u8, e: st.Entry, why:
     const ok: bool = switch (r.kind) {
         .@"packed" => if (std.mem.eql(u8, logical, "streams")) e.dtype == .u32 and e.rank == 3 and e.shape[0] == k / 16 and e.shape[1] == n / 16 and e.shape[2] == r.code2.?.spec().W else if (std.mem.eql(u8, logical, "s_row")) e.dtype == .f32 and e.rank == 1 and e.shape[0] == n else std.mem.eql(u8, logical, "out_signs") and e.dtype == .u32 and e.rank == 1 and e.shape[0] == sw,
         .plain8 => if (std.mem.eql(u8, logical, "u8")) e.dtype == .u8 and e.rank == 2 and e.shape[0] == n and e.shape[1] == k else if (std.mem.eql(u8, logical, "s_row")) e.dtype == .f32 and e.rank == 1 and e.shape[0] == n else std.mem.eql(u8, logical, "out_signs") and e.dtype == .u32 and e.rank == 1 and e.shape[0] == sw,
+        .int8row => if (std.mem.eql(u8, logical, "u8")) e.dtype == .u8 and e.rank == 2 and e.shape[0] == n and e.shape[1] == k else std.mem.eql(u8, logical, "scale") and e.dtype == .f16 and e.rank == 1 and e.shape[0] == n,
         .signs => std.mem.eql(u8, logical, "bits") and e.dtype == .u32 and e.rank == 1 and e.shape[0] == sw,
         .exact => std.mem.eql(u8, logical, "data") and e.dtype == r.dtype.? and e.rank == r.rank and std.mem.eql(usize, e.shape[0..e.rank], r.shape[0..r.rank]),
         else => false,

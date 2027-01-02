@@ -1,0 +1,9 @@
+{
+  "model_type": "hy_v4_flash",
+  "quantization_config": {
+    "quant_method": "fitq",
+    "version": "2.0",
+    "tile_order": "input_major",
+    "manifest": "fitq_manifest.json"
+  }
+}

@@ -1,9 +1,10 @@
-//! Gather Hy4-flash's selected Engram rows (affine, BF16 or EXL3) from the mapped checkpoint.
+//! Gather Hy4-flash's selected Engram rows (affine, BF16, EXL3 or FITQ 2.0) from the mapped checkpoint.
 const std = @import("std");
 const core = @import("core");
 const engram = @import("engram.zig");
 const loader = @import("loader.zig");
 const codec = @import("engram_trellis.zig");
+const fitq2_dense = @import("fitq2_dense.zig");
 
 const group = 32;
 /// The embedding table's name in a layer, before its `.weight` or `.trellis`.
@@ -27,6 +28,7 @@ pub const Storage = union(enum) {
     affine: core.quant.mlx.Host,
     bf16: core.checkpoint_host.Tensor,
     trellis: Trellis,
+    fitq2: fitq2_dense.Rows,
 };
 
 /// EXL3 n-gram rows: a scale and 96 five-bit symbols a row, and each head's bias.
@@ -89,6 +91,14 @@ pub const Table = struct {
             return .{ .map = map, .hash = hash, .storage = .{ .bf16 = raw }, .width = width };
         }
         name = try std.fmt.bufPrint(&buffer, prefix ++ ".weight", .{layer_number - 1});
+        if (try fitq2_dense.find(&model.checkpoint, name) != null) {
+            const table = try fitq2_dense.Rows.read(&model.checkpoint, name, rows, width);
+            for ([_][]const u8{ ".q", ".scales" }) |part| {
+                name = try std.fmt.bufPrint(&buffer, prefix ++ ".weight{s}", .{ layer_number - 1, part });
+                try model.checkpoint.adviseRandom(name);
+            }
+            return .{ .map = map, .hash = hash, .storage = .{ .fitq2 = table }, .width = width };
+        }
         const words = try model.checkpoint.expect(name, .u32, &.{ rows, @as(usize, width) * model.bits / 32 });
         try model.checkpoint.adviseRandom(name);
         name = try std.fmt.bufPrint(&buffer, prefix ++ ".scales", .{layer_number - 1});
@@ -146,6 +156,10 @@ pub const Table = struct {
                     const row = table.rows.bytes[span.from * codec.row_bytes ..][0..codec.row_bytes];
                     codec.decodeRow(row, &table.bias[i % engram.columns], output[i * codec.width ..][0..codec.width]);
                 }
+            },
+            .fitq2 => |table| {
+                for ([_]core.checkpoint_host.Tensor{ table.codes, table.scales }) |t| willNeed(t, spans);
+                for (spans, 0..) |span, i| try table.decode(span.from, output[i * self.width ..][0..self.width]);
             },
             .affine => |aff| {
                 // Ask for every row's pages at once (asynchronous read-ahead)

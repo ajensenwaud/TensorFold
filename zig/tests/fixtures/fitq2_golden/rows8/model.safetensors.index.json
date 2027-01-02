@@ -1,0 +1,21 @@
+{
+  "metadata": {
+    "format": "fitq",
+    "tile_order": "input_major",
+    "total_size": 26724,
+    "version": "2.0"
+  },
+  "weight_map": {
+    "fine.weight.q": "model-00002-of-00002.safetensors",
+    "fine.weight.s_row": "model-00002-of-00002.safetensors",
+    "model.embed_tokens.weight.q": "model-00002-of-00002.safetensors",
+    "model.embed_tokens.weight.s_row": "model-00002-of-00002.safetensors",
+    "model.layers.0.engram_layer.multi_head_embedding.embedding.weight.q": "model-00002-of-00002.safetensors",
+    "model.layers.0.engram_layer.multi_head_embedding.embedding.weight.scales": "model-00002-of-00002.safetensors",
+    "s.signs": "model-00002-of-00002.safetensors",
+    "turned.weight.q": "model-00002-of-00002.safetensors",
+    "turned.weight.s_row": "model-00002-of-00002.safetensors",
+    "want.embed": "model-00001-of-00002.safetensors",
+    "want.table": "model-00001-of-00002.safetensors"
+  }
+}
