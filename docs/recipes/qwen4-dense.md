@@ -27,6 +27,11 @@ Admission reserves projection storage for the maximum configured verification wi
 multi-row arbitrary-prefix verify, then stays resident until engine teardown. Split tracing, UTQ packs, Qwen4 KV pages,
 loop4hc schedules and HC Cascade are refused until their layouts are integrated and qualified. The setting is read only by this
 Qwen4 engine. Flash Next state ownership remains on its existing route.
+CUDA decode-graph replay is off while the setting is on: one-row decodes and verifies of 2 to 8 rows, which otherwise
+replay a captured graph where the model admits one, launch their kernels one by one. A speed comparison of the two
+settings includes that difference.
+MTP admission subtracts the split layout's pending rollback projections and any unused projection copies from the
+memory left for the head. With the setting off it subtracts neither.
 Full-or-zero prefill avoids projection allocation, but still uses the existing non-recurrent row frames and CUDA prefill
 window. This work does not remove that restriction; reducing those frames is a separate integration with #6553.
 
