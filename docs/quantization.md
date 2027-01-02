@@ -175,6 +175,14 @@ other code or rotation is refused by name at load.
 - Several streams: each takes its own pass, and rounds shared between them are refused.
 - Drafts: the model's own MTP layer drafts, and `--drafter` is refused.
 
+## GLM-5.3-Flash's FITQ 2.0 on CUDA
+
+GLM-5.3-Flash's linear attention layers store `q_proj`, `k_proj`, `v_proj` and their three convolutions separately, and the
+loader reads each one and cuts it by heads, so no fused `qkv_proj` is needed and a folder loads as converted. A sparse
+attention layer's `q_a_proj` may be packed or BF16. Codes, rotations and the one width for each side of a layer's experts
+are as for GLM-5.4. The token embedding must be BF16 and `lm_head` packed with an output rotation of 128. The MTP layer is
+not loaded.
+
 ## GLM-5.3-Flash's float32 tensors on CUDA
 
 The GLM CUDA loader keeps float32 where its kernels read float32: the hyper-connections' bases and scales, KDA's short

@@ -100,7 +100,7 @@ fn sources(l: weights.Layer, site: Site) Sources {
                     s.lane(sp.qkv);
                     s.add(sp.rest);
                 },
-                .exl3_split => |sp| s.add(sp.rest),
+                inline .exl3_split, .fitq_split => |sp| s.add(sp.rest),
                 .tfq3_split => |sp| s.add(sp.rest),
                 .tfq5_split => |sp| s.add(sp.rest),
             },

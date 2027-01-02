@@ -13,6 +13,7 @@ const projection = @import("cuda_proj.zig");
 /// The input projection [q | k | v | f_a | g_a | b] [3 heads 128 + 256 + heads][dims]: one bf16 stack, or split.
 pub const In = union(enum) {
     exl3_split: struct { qkv: cuda.exl3.Weight, rest: u64 },
+    fitq_split: struct { q: cuda.exl3.Weight, k: cuda.exl3.Weight, v: cuda.exl3.Weight, rest: u64 }, // FITQ 2.0 stores q, k and v separately
     bf16: u64,
     split: struct { qkv: cuda.qmmf.Weight, rest: u64 }, // MXFP8 [q | k | v] for the lane (FP4-Local's), bf16 the rest
     tfq3_split: struct { q: cuda.tfq3.DenseWeight, k: cuda.tfq3.DenseWeight, v: cuda.tfq3.DenseWeight, rest: u64 },
@@ -36,6 +37,11 @@ pub const Layer = struct {
 
     pub fn width(l: Layer) usize {
         return 3 * l.heads * kda.dk + 2 * kda.dk + l.heads;
+    }
+
+    /// Whether [q | k | v] is stored apart from the bf16 rest, whose rows then pass through Scratch.tmp.
+    pub fn split(l: Layer) bool {
+        return l.proj != .bf16;
     }
 
     /// The width the input stack's rows actually carry: eight-aligned, its own or TF_GLM_KDA_PAD's common one.
@@ -112,9 +118,10 @@ pub fn project(set: glue.Set, stream: cuda.Stream, l: Layer, s: Scratch, x: u64,
     const fa = 3 * n;
     switch (l.proj) {
         .bf16 => |p| try b16.matmul(selected, stream, x, x_stride, p, s.p, s.mm_part, rows, w, l.dims, false),
-        .exl3_split => |sp| {
+        inline .exl3_split, .fitq_split => |sp, tag| {
             const r = set.mul1 orelse return error.FormatNotLoaded;
-            try r.run(stream, sp.qkv, x, x_stride, s.p, w, rows, false, set.prompt);
+            const parts = if (tag == .exl3_split) .{sp.qkv} else .{ sp.q, sp.k, sp.v };
+            inline for (parts, 0..) |part, j| try r.run(stream, part, x, x_stride, s.p + j * n * 2, w, rows, false, set.prompt);
             const one = rows == 1;
             try b16.matmul(selected, stream, x, x_stride, sp.rest, if (one) s.p + fa * 2 else s.tmp, s.mm_part, rows, w - fa, l.dims, false);
             if (!one) try columns(set, stream, s.tmp, w - fa, s.p + fa * 2, w, rows);

@@ -245,6 +245,7 @@ pub const usage =
     \\  uocr-decode MODEL PAGES BF16 F32 [--reply-reported] [--chunk ROWS,...]  Unlimited-OCR-2: tf-uocr-decode's reply checks, ties under gate.zig
     \\  glm-exl3 | glm-exl3-items  GLM's EXL3 routed experts, decode and prompt, against float64, and the item plan's decode against the plain decode, byte for byte (synthetic)
     \\  glm-kda-pad-split         TF_GLM_KDA_PAD's padding of the bf16 and split KDA stacks at TP=3 (synthetic)
+    \\  glm-kda-fitq2 [<ckpt> <layer>]  GLM-5.3-Flash's FITQ 2.0 KDA projections on 1 and 2 ranks against core's decoder (synthetic, or a real layer)
     \\  glm-exl3-layer <ckpt> <layer> <rank> <world>  one checkpoint layer's EXL3 experts through the GLM loader, against float64
     \\  glm-vision MODEL F32 BF16 IMG  GLM's image tower and preparation against vision_ref.py's torch runs
     \\  glm-mm-fixed              Prompt K policies: FP64, every row alone/batched, offsets and guarded tails

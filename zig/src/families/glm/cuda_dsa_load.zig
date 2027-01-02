@@ -51,9 +51,10 @@ pub fn dsa(L: anytype, i: u32) !dsa_block.Layer {
     const ps: ?shard.Span = if (columns) try shard.Share.outputColumns(c.q_lora + c.latentRow(), L.w.share.rank, L.w.share.world) else null;
     var proj_parts: [2]formats.Part = undefined;
     const proj_count = projectionParts(ps, c.q_lora, &proj_parts);
-    const proj = if (@hasField(@TypeOf(L.*), "fitq") and L.fitq != null)
+    const packed_q = !c.fitq or !try L.has("layers.{d}.self_attn.q_a_proj.weight", .{i}); // GLM-5.3-Flash's FITQ packs may keep q_a bf16
+    const proj = if (@hasField(@TypeOf(L.*), "fitq") and L.fitq != null and packed_q)
         try @import("cuda_fitq_load.zig").beside(L, L.fitq.?, "layers.{d}.self_attn.q_a_proj", "layers.{d}.self_attn.kv_a_proj_with_mqa", .{i}, c.hidden, c.q_lora, c.latentRow())
-    else if (c.exl3_mul1 and ps == null) try mul1.pair(L, "layers.{d}.self_attn.q_a_proj", "layers.{d}.self_attn.kv_a_proj_with_mqa", .{i}, c.hidden, c.q_lora, c.kv_lora) else try formats.cutProj(L, L.prefix, i, proj_parts[0..proj_count], if (ps != null) split_wants else wants, "layers.{d}.dsa.proj");
+    else if (c.exl3_mul1 and packed_q and ps == null) try mul1.pair(L, "layers.{d}.self_attn.q_a_proj", "layers.{d}.self_attn.kv_a_proj_with_mqa", .{i}, c.hidden, c.q_lora, c.kv_lora) else try formats.cutProj(L, L.prefix, i, proj_parts[0..proj_count], if (ps != null) split_wants else wants, "layers.{d}.dsa.proj");
     try L.whole(try L.get("layers.{d}.self_attn.q_a_layernorm.weight", .{i}), .bf16);
     const q_norm = try L.put("layers.{d}.dsa.q_norm", .{i});
     try L.whole(try L.get("layers.{d}.self_attn.kv_a_layernorm.weight", .{i}), .bf16);

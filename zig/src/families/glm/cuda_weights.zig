@@ -96,7 +96,7 @@ fn validateEmbedding(t: Tensor, c: cfg.Config) !void {
     if (t.rank != 2 or t.dim(0) != c.vocab or t.dim(1) != c.hidden) return error.UnexpectedTensor;
 }
 
-const Loader = struct {
+pub const Loader = struct {
     gpa: std.mem.Allocator,
     d: *const cuda.Driver,
     stream: cuda.Stream,
@@ -233,7 +233,7 @@ const Loader = struct {
         return .{ .fn_w = f, .base = base, .scale = try L.put("layers.{d}.{s}_hc.scale", .{ i, site }) };
     }
 
-    const kda = @import("cuda_kda_load.zig").kda;
+    pub const kda = @import("cuda_kda_load.zig").kda;
 
     pub const dsa = @import("cuda_dsa_load.zig").dsa;
 

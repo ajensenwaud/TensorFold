@@ -60,7 +60,7 @@ fn layerLinears(gpa: std.mem.Allocator, l: *Layer, list: *std.ArrayList(Lin)) !v
             if (x.tiledInput()) {
                 switch (x.proj) { // Keep quantized q/k/v; pad only the BF16 rest.
                     .bf16 => |*p| try add(list, gpa, p, x.matWidth(), x.dims), // TF_GLM_KDA_PAD: pack the padded rows
-                    .exl3_split => |*sp| try add(list, gpa, &sp.rest, x.matWidth() - 3 * n, x.dims),
+                    inline .exl3_split, .fitq_split => |*sp| try add(list, gpa, &sp.rest, x.matWidth() - 3 * n, x.dims),
                     .split => |*sp| try add(list, gpa, &sp.rest, x.matWidth() - 3 * n, x.dims),
                     .tfq3_split => |*sp| try add(list, gpa, &sp.rest, x.matWidth() - 3 * n, x.dims),
                     .tfq5_split => |*sp| try add(list, gpa, &sp.rest, x.matWidth() - 3 * n, x.dims),
@@ -110,11 +110,11 @@ pub fn padKdaInputs(w: *Weights, d: *const cuda.Driver, s: cuda.Stream) !void {
 fn padOneKdaInput(w: *Weights, d: *const cuda.Driver, s: cuda.Stream, x: *@import("cuda_kda_block.zig").Layer) !void {
     const np = x.matWidth();
     if (np == x.width()) return; // already aligned
-    // split MXFP8/TFQ3/TFQ5 [q | k | v] keeps its width (3 * heads * dk, aligned); its bf16 rest carries the pad
-    const fa: usize = if (x.proj == .exl3_split or x.proj == .split or x.proj == .tfq3_split or x.proj == .tfq5_split) 3 * x.heads * cuda.kda.dk else 0;
+    // split [q | k | v] keeps its width (3 * heads * dk, aligned); its bf16 rest carries the pad
+    const fa: usize = if (x.split()) 3 * x.heads * cuda.kda.dk else 0;
     const src = switch (x.proj) {
         .bf16 => |ptr| ptr,
-        .exl3_split => |sp| sp.rest,
+        inline .exl3_split, .fitq_split => |sp| sp.rest,
         .split => |sp| sp.rest,
         .tfq3_split => |sp| sp.rest,
         .tfq5_split => |sp| sp.rest,
@@ -129,7 +129,7 @@ fn padOneKdaInput(w: *Weights, d: *const cuda.Driver, s: cuda.Stream, x: *@impor
     try s.synchronize();
     switch (x.proj) {
         .bf16 => x.proj = .{ .bf16 = buf.ptr },
-        .exl3_split => |*sp| sp.rest = buf.ptr,
+        inline .exl3_split, .fitq_split => |*sp| sp.rest = buf.ptr,
         .split => |*sp| sp.rest = buf.ptr,
         .tfq3_split => |*sp| sp.rest = buf.ptr,
         .tfq5_split => |*sp| sp.rest = buf.ptr,

@@ -3,7 +3,7 @@ const std = @import("std");
 const core = @import("core");
 const cuda = @import("cuda");
 const projection = @import("cuda_proj.zig");
-const Span = @import("cuda_shard.zig").Span;
+pub const Span = @import("cuda_shard.zig").Span;
 const mlp = @import("cuda_mlp.zig");
 
 /// Upload a complete projection, retaining its stored K-major tile order and its own Hadamard scales.

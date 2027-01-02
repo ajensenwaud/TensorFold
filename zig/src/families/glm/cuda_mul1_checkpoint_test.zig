@@ -8,15 +8,15 @@ const Share = @import("cuda_shard.zig").Share;
 const t = std.testing;
 
 const Entry = struct { dtype: []const u8, shape: []const usize, data_offsets: [2]usize };
-const Fixture = struct {
+pub const Fixture = struct {
     arena: std.heap.ArenaAllocator,
     mul1: bool = true,
     headers: std.StringArrayHashMapUnmanaged(Entry) = .empty,
     data: std.ArrayList(u8) = .empty,
 
-    fn add(f: *Fixture, name: []const u8, dtype: []const u8, shape: []const usize) !void {
+    pub fn add(f: *Fixture, name: []const u8, dtype: []const u8, shape: []const usize) !void {
         const a = f.arena.allocator();
-        var size: usize = if (std.mem.eql(u8, dtype, "F32") or std.mem.eql(u8, dtype, "I32")) 4 else 2;
+        var size: usize = if (std.mem.endsWith(u8, dtype, "32")) 4 else if (std.mem.eql(u8, dtype, "U8")) 1 else 2;
         for (shape) |d| size *= d;
         const start = f.data.items.len;
         try f.data.appendNTimes(a, 0, size);
@@ -47,7 +47,7 @@ const Fixture = struct {
         try f.add(try std.fmt.allocPrint(a, "{s}.svh", .{name}), "F16", &.{n});
         try f.add(try std.fmt.allocPrint(a, "{s}.{s}", .{ name, if (f.mul1) "mul1" else "mcg" }), "I32", &.{1});
     }
-    fn plain(f: *Fixture, name: []const u8, shape: []const usize) !void {
+    pub fn plain(f: *Fixture, name: []const u8, shape: []const usize) !void {
         return f.add(name, "BF16", shape);
     }
     pub fn jsonStringify(f: *const Fixture, json: *std.json.Stringify) !void {
@@ -58,7 +58,7 @@ const Fixture = struct {
         }
         try json.endObject();
     }
-    fn write(f: *Fixture, dir: std.Io.Dir) !void {
+    pub fn write(f: *Fixture, dir: std.Io.Dir) !void {
         const a = f.arena.allocator();
         const json = try std.json.Stringify.valueAlloc(a, f, .{});
         const length = std.mem.alignForward(usize, json.len, 8);
@@ -73,14 +73,15 @@ const Fixture = struct {
     }
 };
 
-const Device = struct {
-    var next: u64 = 0x100000;
-    var count: usize = 0;
-    var addresses: [256]u64 = undefined;
-    var hashes: [256][32]u8 = undefined;
+pub const Device = struct {
+    pub var next: u64 = 0x100000;
+    pub var alignment: u64 = 1; // 1: the addresses in the recorded hash's expert tables
+    pub var count: usize = 0;
+    pub var addresses: [256]u64 = undefined;
+    pub var hashes: [256][32]u8 = undefined;
     fn alloc(p: *u64, n: usize) callconv(.c) c_int {
         p.* = next;
-        next += n + 4096;
+        next += std.mem.alignForward(u64, n, alignment) + 4096;
         return 0;
     }
     fn free(_: u64) callconv(.c) c_int {
@@ -97,6 +98,17 @@ const Device = struct {
     }
     fn sync(_: cuda.abi.Stream) callconv(.c) c_int {
         return 0;
+    }
+    pub fn driver() cuda.Driver {
+        count = 0;
+        next = 0x100000;
+        var d: cuda.Driver = undefined;
+        d.api.cuMemAlloc_v2 = alloc;
+        d.api.cuMemFree_v2 = free;
+        d.api.cuMemcpyHtoD_v2 = copy;
+        d.api.cuMemsetD8Async = fill;
+        d.api.cuStreamSynchronize = sync;
+        return d;
     }
 };
 
@@ -154,15 +166,8 @@ fn run(use_mul1: bool) ![32]u8 {
     try f.write(tmp.dir);
     var c: Config = .{ .hidden = 128, .layers = 2, .run = 2, .vocab = 256, .dense_layers = 1, .dense_inter = 128, .moe_inter = 128, .shared_inter = 128, .experts = 1, .own = .{ 0, 1 }, .topk = 1, .kda_heads = 1, .mla_heads = 1, .kda_dim = 128, .q_lora = 128, .kv_lora = 128, .nope = 128, .v_dim = 128, .i_heads = 1, .i_dim = 128, .kpool = 1, .exl3 = true, .head_unit = 128, .mtp = 0 };
     c.exl3_mul1 = use_mul1;
-    Device.count = 0;
-    Device.next = 0x100000;
     c.mla.set(1);
-    var d: cuda.Driver = undefined;
-    d.api.cuMemAlloc_v2 = Device.alloc;
-    d.api.cuMemFree_v2 = Device.free;
-    d.api.cuMemcpyHtoD_v2 = Device.copy;
-    d.api.cuMemsetD8Async = Device.fill;
-    d.api.cuStreamSynchronize = Device.sync;
+    var d = Device.driver();
     var runtime: @import("cuda_mul1.zig").Runtime = .{ .dense = .{ .d = &d, .lin = undefined }, .owns_module = false };
     defer runtime.deinit();
     const tools: weights.Tools = .{ .pack_dense = undefined, .lane = undefined, .mul1 = if (use_mul1) &runtime else null };
@@ -200,7 +205,8 @@ fn run(use_mul1: bool) ![32]u8 {
 }
 
 test "GLM EXL3: production loader reaches every mul1 non-expert path without plain matrix substitutes" {
-    _ = try run(true);
+    // f630a16be's named upload bytes: the fused qkv and its taps stay as they were beside FITQ 2.0's separate ones.
+    try t.expectEqualStrings("3b2830a9642a2867528231d4247658725ad6f027e7dd6aad79553839e8f130f1", &std.fmt.bytesToHex(try run(true), .lower));
 }
 
 test "GLM EXL3: existing mcg and BF16 checkpoint uploads retain their bytes" {
