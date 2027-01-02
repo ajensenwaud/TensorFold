@@ -47,7 +47,7 @@ def reference(args):
 
 def compare(args):
     resident = load(args.resident, "resident")
-    split = load(args.split, "split")
+    split = load(args.split, args.mode)
     for key in KEYS:
         for field in FIELDS:
             if resident[key][field] != split[key][field]:
@@ -55,7 +55,7 @@ def compare(args):
     timing = []
     for accepted in range(17):
         row = {"accepted": accepted}
-        for mode, cases in (("resident", resident), ("split", split)):
+        for mode, cases in (("reference", resident), (args.mode, split)):
             samples = [cases[key]["commit_ms"] for key in sorted(KEYS) if key[1] and key[2] == accepted]
             row[mode] = {"samples_ms": samples, "median_ms": statistics.median(samples),
                          "min_ms": min(samples), "max_ms": max(samples)}
@@ -66,7 +66,7 @@ def compare(args):
     args.output.write_text(json.dumps(report, indent=2) + "\n")
     print("PASS 102 scored and 2 warmup cases: all verification, state and next-decode digests match")
     for r in timing:
-        print(f"accepted={r['accepted']:2d} resident_ms={r['resident']['median_ms']:.6f} split_ms={r['split']['median_ms']:.6f}")
+        print(f"accepted={r['accepted']:2d} reference_ms={r['reference']['median_ms']:.6f} {args.mode}_ms={r[args.mode]['median_ms']:.6f}")
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -79,6 +79,7 @@ def main():
     cmp.add_argument("resident", type=Path)
     cmp.add_argument("split", type=Path)
     cmp.add_argument("output", type=Path)
+    cmp.add_argument("--mode", choices=("split", "resident"), default="split", help="layout of the checked log")
     cmp.set_defaults(run=compare)
     args = parser.parse_args()
     args.run(args)

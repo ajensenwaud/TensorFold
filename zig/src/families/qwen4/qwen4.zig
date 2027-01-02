@@ -95,6 +95,7 @@ pub const hc_native_contract = @import("hc_native_contract.zig");
 pub const cuda_hc = @import("cuda_hc.zig");
 pub const cuda_hc_opt = @import("cuda_hc_opt.zig");
 pub const cuda_decode_graph = @import("cuda_decode_graph.zig");
+pub const frame_rotation = @import("frame_rotation.zig");
 pub const metal_control = @import("metal_control.zig");
 pub const metal_hc = @import("metal_hc.zig");
 pub const cuda_attention = @import("cuda_attention.zig");

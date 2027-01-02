@@ -118,7 +118,7 @@ fn caseRun(gpu: check.Gpu, gate: *Gate, slot: *E.Slot, snap: *Snap, seed: usize,
 }
 
 pub fn run(gpu: check.Gpu, model: []const u8, split: bool, reference: ?[]const u8) !void {
-    if (split != (reference != null)) return error.Qwen4ReleasedReferenceRequired;
+    if (split and reference == null) return error.Qwen4ReleasedReferenceRequired;
     var receipts: std.heap.ArenaAllocator = .init(gpu.gpa);
     defer receipts.deinit();
     const want: []const Expected = if (reference) |path| blk: {
@@ -140,7 +140,7 @@ pub fn run(gpu: check.Gpu, model: []const u8, split: bool, reference: ?[]const u
         .streams = 1,
         .budget = room -| (256 << 20),
         .frame_rotation = if (split) .enabled else .disabled,
-        .frame_rotation_metrics = true,
+        .frame_rotation_metrics = try F.frame_rotation.resolveMetrics(G, .environment, split, &p),
     }, &p, Loader{}) catch |err| {
         std.debug.print("RELEASE_OPEN_REFUSED mode={s} field={s} error={t}\n", .{ if (split) "split" else "resident", p.name(), err });
         return err;
@@ -164,12 +164,12 @@ pub fn run(gpu: check.Gpu, model: []const u8, split: bool, reference: ?[]const u
         defer snap.close() catch {};
         try snap.capture(&slot.state, @splat(0x56));
         // Exercise partial allocations once before scored repeats; the persistent projection owner is warmed.
-        try caseRun(gpu, &gate, slot, &snap, seed, 0, 8, if (split) want[case_index] else null);
+        try caseRun(gpu, &gate, slot, &snap, seed, 0, 8, if (reference != null) want[case_index] else null);
         case_index += 1;
         for (1..4) |rep| {
             for (0..17) |i| {
                 const accepted = if (rep % 2 == 0) 16 - i else i;
-                try caseRun(gpu, &gate, slot, &snap, seed, rep, accepted, if (split) want[case_index] else null);
+                try caseRun(gpu, &gate, slot, &snap, seed, rep, accepted, if (reference != null) want[case_index] else null);
                 case_index += 1;
             }
         }
