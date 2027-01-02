@@ -37,13 +37,16 @@ for flag in 0 1; do
 done
 ```
 
+The server needs the pinned Qwen4 tokenizer files in `share/tensorfold/tokenizers/qwen4-ultra/` beside its `bin/`.
 The `serving ... drafts:` line names the selected mode: `MTP + copies` when the head was admitted, `copies only` when not.
 A refused head also logs `Qwen4: MTP drafting is off`. Stop each server cleanly so that it prints its frame memory.
 
 ## Results
 
-| Gate | SM120 | SM121 |
-|---|---|---|
-| Flag off against `main` | pending | pending |
-| Flag on against `main` | pending | pending |
-| MTP admission, flag off and on | pending | pending |
+This receipt covers SM121 (GB10) only. We did not run SM120.
+
+| Gate | SM121 |
+|---|---|
+| Flag off against `main` | pending |
+| Flag on against `main` | pending |
+| MTP admission, flag off and on | pending |
