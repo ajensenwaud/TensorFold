@@ -143,6 +143,7 @@ fn run(packed_qa: bool, world: usize, rank: usize) !void {
         const from = p ++ "0.self_attn." ++ name ++ "_proj.weight";
         try t.expectEqual(cuda.exl3.fitq + bits, got.halves);
         try t.expectEqual([2]u32{ d_model, @intCast(hi - lo) }, [2]u32{ got.k, got.n });
+        try t.expectEqual(world > 1, got.sk != 0); // a rank's columns launch as the whole matrix plans
         try uploaded(got.svh, try signed(a, x.bytes(from ++ ".s_row"), x.bytes(from ++ ".out_signs"), lo, hi));
     }
     const o = l.o.exl3; // plain8, cut by its inputs: every output's scale on each rank

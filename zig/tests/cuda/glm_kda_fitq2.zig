@@ -68,26 +68,26 @@ const Source = struct {
     }
 };
 
-/// A folder of one KDA layer of random tiles, in the shapes and names a converted GLM-5.3-Flash has.
+/// One KDA layer of random tiles named as in GLM-5.3-Flash: 64 heads, where half the columns would plan other K splits.
 fn synthetic(gpu: check.Gpu, a: std.mem.Allocator, dir: []const u8) !void {
-    const dims = 512;
-    const heads = 4;
+    const dims = 1024;
+    const heads = 64;
     const at = model ++ "layers.0.self_attn.";
     const Part = struct { []const u8, []const u8, []const usize };
     const n = heads * dk;
     const parts = [_]Part{
-        .{ "L0.in.self_attn.q_proj.signs", "U32", &.{dims / 32} },   .{ "L0.in.self_attn.o_proj.signs", "U32", &.{n / 32} },
-        .{ at ++ "q_proj.weight.streams", "U32", &.{ 32, 32, 32 } }, .{ at ++ "k_proj.weight.streams", "U32", &.{ 32, 32, 32 } },
-        .{ at ++ "v_proj.weight.streams", "U32", &.{ 32, 32, 48 } }, .{ at ++ "o_proj.weight.streams", "U32", &.{ 32, 32, 48 } },
-        .{ at ++ "q_proj.weight.out_signs", "U32", &.{n / 32} },     .{ at ++ "k_proj.weight.out_signs", "U32", &.{n / 32} },
-        .{ at ++ "v_proj.weight.out_signs", "U32", &.{n / 32} },     .{ at ++ "o_proj.weight.out_signs", "U32", &.{dims / 32} },
-        .{ at ++ "q_proj.weight.s_row", "F32", &.{n} },              .{ at ++ "k_proj.weight.s_row", "F32", &.{n} },
-        .{ at ++ "v_proj.weight.s_row", "F32", &.{n} },              .{ at ++ "o_proj.weight.s_row", "F32", &.{dims} },
-        .{ at ++ "f_a_proj.weight", "BF16", &.{ dk, dims } },        .{ at ++ "g_a_proj.weight", "BF16", &.{ dk, dims } },
-        .{ at ++ "f_b_proj.weight", "BF16", &.{ n, dk } },           .{ at ++ "g_b_proj.weight", "BF16", &.{ n, dk } },
-        .{ at ++ "b_proj.weight", "BF16", &.{ heads, dims } },       .{ at ++ "o_norm.weight", "BF16", &.{dk} },
-        .{ at ++ "q_conv1d.weight", "BF16", &.{ n, 1, 4 } },         .{ at ++ "k_conv1d.weight", "BF16", &.{ n, 1, 4 } },
-        .{ at ++ "v_conv1d.weight", "BF16", &.{ n, 1, 4 } },         .{ at ++ "A_log", "F32", &.{heads} },
+        .{ "L0.in.self_attn.q_proj.signs", "U32", &.{dims / 32} },              .{ "L0.in.self_attn.o_proj.signs", "U32", &.{n / 32} },
+        .{ at ++ "q_proj.weight.streams", "U32", &.{ dims / 16, n / 16, 32 } }, .{ at ++ "k_proj.weight.streams", "U32", &.{ dims / 16, n / 16, 32 } },
+        .{ at ++ "v_proj.weight.streams", "U32", &.{ dims / 16, n / 16, 48 } }, .{ at ++ "o_proj.weight.streams", "U32", &.{ n / 16, dims / 16, 48 } },
+        .{ at ++ "q_proj.weight.out_signs", "U32", &.{n / 32} },                .{ at ++ "k_proj.weight.out_signs", "U32", &.{n / 32} },
+        .{ at ++ "v_proj.weight.out_signs", "U32", &.{n / 32} },                .{ at ++ "o_proj.weight.out_signs", "U32", &.{dims / 32} },
+        .{ at ++ "q_proj.weight.s_row", "F32", &.{n} },                         .{ at ++ "k_proj.weight.s_row", "F32", &.{n} },
+        .{ at ++ "v_proj.weight.s_row", "F32", &.{n} },                         .{ at ++ "o_proj.weight.s_row", "F32", &.{dims} },
+        .{ at ++ "f_a_proj.weight", "BF16", &.{ dk, dims } },                   .{ at ++ "g_a_proj.weight", "BF16", &.{ dk, dims } },
+        .{ at ++ "f_b_proj.weight", "BF16", &.{ n, dk } },                      .{ at ++ "g_b_proj.weight", "BF16", &.{ n, dk } },
+        .{ at ++ "b_proj.weight", "BF16", &.{ heads, dims } },                  .{ at ++ "o_norm.weight", "BF16", &.{dk} },
+        .{ at ++ "q_conv1d.weight", "BF16", &.{ n, 1, 4 } },                    .{ at ++ "k_conv1d.weight", "BF16", &.{ n, 1, 4 } },
+        .{ at ++ "v_conv1d.weight", "BF16", &.{ n, 1, 4 } },                    .{ at ++ "A_log", "F32", &.{heads} },
         .{ at ++ "dt_bias", "F32", &.{n} },
     };
     var random: std.Random.DefaultPrng = .init(13224);
@@ -230,12 +230,12 @@ pub fn run(gpu: check.Gpu, args: []const [:0]const u8) !void {
         e.* = core.bf16_round.bits(random.random().floatNorm(f32));
     };
     const near = 2; // rows held against FP64; the rest are held to their own bytes at other row counts
+    const whole = try project(gpu, a, &s, &m, st, 1, most_rows, x, y);
     for ([_]usize{ 1, 2 }) |world| {
-        // a rank's columns plan their own K splits (exl3.plan), so two ranks' last bits may differ from one's
-        const most = try project(gpu, a, &s, &m, st, world, most_rows, x, y);
+        const most = if (world == 1) whole else try project(gpu, a, &s, &m, st, world, most_rows, x, y);
         for (counts) |rows| {
             const got = try project(gpu, a, &s, &m, st, world, rows, x, y);
-            try check.sameBytes("glm-kda-fitq2: q, k and v by rows against the longest run's", std.mem.sliceAsBytes(got.qkv), std.mem.sliceAsBytes(most.qkv[0 .. rows * 3 * n]));
+            try check.sameBytes("glm-kda-fitq2: q, k and v by ranks and rows against one rank's longest run", std.mem.sliceAsBytes(got.qkv), std.mem.sliceAsBytes(whole.qkv[0 .. rows * 3 * n]));
             for (got.o, most.o) |part, all| try check.sameBytes("glm-kda-fitq2: o's partial by rows against the longest run's", std.mem.sliceAsBytes(part), std.mem.sliceAsBytes(all[0 .. rows * s.dims]));
             const few = @min(rows, near);
             var worst: f64 = 0;
@@ -250,5 +250,5 @@ pub fn run(gpu: check.Gpu, args: []const [:0]const u8) !void {
             std.debug.print("{d} ranks, {d} rows: q, k, v within {e} of FP64, o within {e}\n", .{ world, rows, worst, o });
         }
     }
-    check.pass("glm-kda-fitq2: layer {d}, {d} heads: on one rank and two, each row keeps its bytes at every row count, within bf16 rounding of core's decoder", .{ s.layer, s.heads });
+    check.pass("glm-kda-fitq2: layer {d}, {d} heads: q, k and v are one rank's bytes on two ranks and at every row count, within bf16 rounding of core's decoder", .{ s.layer, s.heads });
 }

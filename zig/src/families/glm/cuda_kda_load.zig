@@ -1,4 +1,5 @@
 //! KDA projection uploads: BF16, MXFP8, the mul1 checkpoint's fused qkv, and FITQ 2.0's separate q, k and v.
+const std = @import("std");
 const cuda = @import("cuda");
 const formats = @import("cuda_formats.zig");
 const projection = @import("cuda_proj.zig");
@@ -23,6 +24,7 @@ pub fn kda(L: anytype, i: u32) !kda_block.Layer {
     var qkv_fitq: [3]cuda.exl3.Weight = undefined;
     if (c.fitq) inline for (.{ "q", "k", "v" }, &qkv_fitq) |x, *w| {
         w.* = try mul1.cut(L, "layers.{d}.self_attn." ++ x ++ "_proj", .{i}, c.hidden, all, dims, heads);
+        if (heads.len() != all) w.* = pinned(w.*, all);
     };
     if (mx) {
         const parts = [_]formats.Part{ .{ .rel = "self_attn.q_proj", .rows = hr }, .{ .rel = "self_attn.k_proj", .rows = hr }, .{ .rel = "self_attn.v_proj", .rows = hr } };
@@ -45,6 +47,24 @@ pub fn kda(L: anytype, i: u32) !kda_block.Layer {
     const o_norm = try L.put("layers.{d}.kda.norm", .{i});
     const o: projection.Proj = if (has_mul1) .{ .exl3 = try mul1.cut(L, "layers.{d}.self_attn.o_proj", .{i}, all, c.hidden, heads, dims) } else try formats.cutProj(L, L.prefix, i, &.{.{ .rel = "self_attn.o_proj", .cols = hr }}, &.{ .bf16, .mxfp8 }, "layers.{d}.kda.o");
     return .{ .proj = proj, .fb = fb, .gb = gb, .o = o, .conv_w = conv, .a_log = a_log, .dt_bias = dt, .norm_w = o_norm, .eps = c.eps, .lower = c.lower_bound, .heads = h.len(), .dims = c.hidden };
+}
+
+/// A rank's columns of an `n`-wide weight, launched as the whole one plans, so each column keeps one rank's bits.
+fn pinned(w: cuda.exl3.Weight, n: usize) cuda.exl3.Weight {
+    var whole = w;
+    whole.n = @intCast(n);
+    const plan = cuda.exl3.planOf(whole);
+    var out = w;
+    out.sk, out.wk = .{ plan.sk, plan.wk };
+    return out;
+}
+
+test "GLM FITQ: half of q's columns launch the whole matrix's plan, not their own" {
+    const half: cuda.exl3.Weight = .{ .trellis = 0, .suh = 0, .svh = 0, .k = 4096, .n = 4096, .halves = cuda.exl3.fitq + 8, .codebook = .mul1, .stride_k = 0, .stride_nb = 0 };
+    const own = cuda.exl3.planOf(half);
+    const kept = cuda.exl3.planOf(pinned(half, 8192));
+    try std.testing.expectEqual([2]u32{ 8, 4 }, [2]u32{ own.sk, own.wk });
+    try std.testing.expectEqual([2]u32{ 1, 8 }, [2]u32{ kept.sk, kept.wk });
 }
 
 test {
