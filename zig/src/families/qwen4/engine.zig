@@ -290,8 +290,11 @@ pub fn Engine(comptime G: type) type {
             e.drop();
             a.destroy(e);
         }
+        /// Memory the split layout takes after open; zero with rotation off, so MTP admission is then unchanged.
         pub fn pendingDeviceReservation(e: *const Self) !u64 {
-            const state = try frame_rotation.pendingDeviceReservation(e.slots[0..e.created]);
+            const slots = e.slots[0..e.created];
+            if (slots.len == 0 or !slots[0].state.hasFrameRotation()) return 0;
+            const state = try frame_rotation.pendingDeviceReservation(slots);
             const projection = if (comptime @hasDecl(G, "pendingProjectionReservation")) e.gpu.pendingProjectionReservation() else 0;
             return std.math.add(u64, state, projection);
         }

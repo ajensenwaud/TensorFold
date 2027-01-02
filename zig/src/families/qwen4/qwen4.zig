@@ -238,6 +238,7 @@ test {
     _ = @import("metal4_kernels.zig");
     _ = @import("mlx4_metal_fast_test.zig");
     _ = @import("mtp_budget_test.zig");
+    _ = @import("mtp_rotation_admission_test.zig");
     _ = @import("tfq_admission_test.zig");
     _ = @import("draw_inputs.zig");
     _ = @import("draw_recording_test.zig");

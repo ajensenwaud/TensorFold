@@ -18,14 +18,14 @@ const D = struct {
 const A = @import("lanes_adapter.zig").Adapter(E, D, L);
 const M = @import("mtp_drafter.zig").Drafter(E, A, L);
 
-/// The least budget the head loads under, found by bisection; each probe loads and drops the head.
-fn least(e: *E, adapter: *A) !u64 {
+/// The least budget under `most` the head loads in, found by bisection; each probe loads and drops the head.
+pub fn least(comptime Head: type, e: anytype, adapter: anytype, most: u64) !u64 {
     var low: u64 = 0;
-    var high: u64 = 1 << 40;
+    var high = most;
     while (low < high) {
         const mid = low + (high - low) / 2;
         var why: cfg.Problem = .{};
-        if (M.load(a, e, adapter, 3, e.o.window, mid, &why)) |head| {
+        if (Head.load(a, e, adapter, 3, e.o.window, mid, &why)) |head| {
             head.deinitDrained();
             high = mid;
         } else |err| {
@@ -47,7 +47,7 @@ fn atStreams(dir: []const u8, streams: usize, lane: *u64) !u64 {
     const head = try M.load(a, e, &adapter, 3, e.o.window, std.math.maxInt(u64), &p);
     lane.* = try support.B.allocationBytes(head.lanes[0].state.bytes) + try support.B.allocationBytes(e.c.wide() * 2);
     head.deinitDrained();
-    return least(e, &adapter);
+    return least(M, e, &adapter, 1 << 40);
 }
 
 test "Qwen4 MTP budget: every lane's state counts, so two lanes need one lane's bytes more than one" {

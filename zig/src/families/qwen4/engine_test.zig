@@ -10,6 +10,8 @@ pub const B = struct {
     allocs: usize = 0,
     fail_drain: bool = false,
     drain_hook: ?struct { ctx: *anyopaque, call: *const fn (*anyopaque) void } = null,
+    driver: void = {}, // the UTQ loader passes it on
+    pending_projection: usize = 0, // the optional projection copies a real device allocates on first use
     queue: ?struct { ctx: *anyopaque, drain: *const fn (*anyopaque, bool) anyerror!void } = null,
     last_only_supported: bool = false,
     verify_projection: bool = false,
@@ -87,11 +89,18 @@ const Arena = @import("arena.zig").Arena(B);
 const Tensor = Arena.Tensor;
 pub const G = RecordingGpu(if (@hasDecl(@import("root"), "metal_prefill_widths")) .metal else .cuda);
 pub fn RecordingGpu(comptime backend: @import("native_admission.zig").Backend) type {
+    return RecordingGpuWith(backend, void);
+}
+/// `Utq`: what stands for the backend's UTQ weights; void, the backend has none.
+pub fn RecordingGpuWith(comptime backend: @import("native_admission.zig").Backend, comptime Utq: type) type {
     return struct {
         pub const Storage = B;
         pub const kind = backend;
         pub const projection_rows = @import("core").weight_only.max_rows;
+        pub const supportsGdnFrameRotation = true;
+        pub const UtqWeights = Utq;
         b: *B,
+        utq: if (Utq == void) void else ?Utq = if (Utq == void) {} else null,
         project_rows: usize = 0,
         projects: usize = 0,
         fail_rows: usize = 0, // the first projection of at least this many rows fails (0: none)
@@ -123,6 +132,9 @@ pub fn RecordingGpu(comptime backend: @import("native_admission.zig").Backend) t
             g.cuts[g.cut_count] = g.profile.?.current.?;
             g.cut_count += 1;
             return 0.5;
+        }
+        pub fn pendingProjectionReservation(g: *const @This()) usize {
+            return g.b.pending_projection;
         }
         pub const flush_every = 1;
         pub fn flush(g: *@This()) !void {

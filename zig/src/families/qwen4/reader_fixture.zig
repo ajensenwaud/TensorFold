@@ -123,6 +123,14 @@ pub fn writeRoutedValues(dir: std.Io.Dir, io: std.Io, a: std.mem.Allocator, c: *
     if (mtp) try weights.walkMtp(c, &sink, &p);
     return save(dir, io, a, sink.list.items, "model.safetensors");
 }
+/// The file a routed pack keeps beside separately packed experts: every dense tensor and the MTP head.
+pub fn denseImage(a: std.mem.Allocator, c: *const cfg.Config, meta: []const u8) ![]u8 {
+    var sink: Sink = .{ .a = a, .c = c, .broken = false };
+    var p: cfg.Problem = .{};
+    try weights.walk(c, .causal, &sink, &p);
+    try weights.walkMtp(c, &sink, &p);
+    return image(a, sink.list.items, meta);
+}
 /// The MTP head's tensors alone, with nonzero values, as a checkpoint of their own.
 pub fn writeMtp(dir: std.Io.Dir, io: std.Io, a: std.mem.Allocator, c: *const cfg.Config, half_hidden: bool) !void {
     var sink: Sink = .{ .a = a, .c = c, .broken = false, .nonzero = true };
