@@ -53,6 +53,32 @@ test "Qwen4 split frames: orientation changes preserve independent stream owners
     try std.testing.expectEqual(@as(u64, 2 * (try layout.recurrentPayloadBytes())), right.rotationMetrics().recurrent_d2d_copy_bytes);
 }
 
+test "Qwen4 split frames: a snapshot of one recurrent layout refuses a stream of the other" {
+    const t = std.testing;
+    var problem: cfg.Problem = .{};
+    var c = try cfg.parse(a, @embedFile("fixtures/tiny-dense.json"), &problem);
+    defer c.deinit();
+    const Layout = @import("state_layout.zig").Layout;
+    var b: Backend = .{};
+    var split = try State.openWithRotation(a, &b, &c, try Layout.ofModeWindow(&c, 32, true, 4), 4, 4, std.math.maxInt(u64), false);
+    defer split.close() catch unreachable;
+    var resident = try State.openWithLayout(a, &b, &c, try Layout.of(&c, 32), 4, std.math.maxInt(u64), false);
+    defer resident.close() catch unreachable;
+    const key: [32]u8 = @splat(9);
+    for ([_][2]*State{ .{ &split, &resident }, .{ &resident, &split } }) |pair| {
+        for (pair) |s| try s.reset();
+        var snap = try Snap.open(a, pair[0], key, std.math.maxInt(u64));
+        defer snap.close() catch unreachable;
+        try snap.capture(pair[0], key);
+        try snap.admitRestore(pair[0], key);
+        const copies = b.copies;
+        try t.expectError(error.Qwen4SnapshotIdentity, snap.restore(pair[1], key));
+        try t.expectError(error.Qwen4SnapshotIdentity, snap.capture(pair[1], key));
+        try t.expectEqual(copies, b.copies);
+        try t.expect(pair[1].phase == .ready);
+    }
+}
+
 test "Qwen4 split frames: idle reclamation preserves reservation and restores atomically" {
     const t = std.testing;
     var problem: cfg.Problem = .{};

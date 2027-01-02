@@ -455,6 +455,16 @@ test "Qwen4 split commit: preparation is mandatory and frame publication follows
     try s.beginMode(4, false, .full_or_zero);
     try complete(&s, &.{ 1, 2, 3, 4 });
     try s.prepareRecurrentCommit(4);
+    s.frameRotation().?.recurrent_commit.?.generation +%= 1;
+    const stale_copy = b.copies;
+    try std.testing.expectError(error.Qwen4RecurrentCommitMismatch, s.keep(4));
+    try std.testing.expectEqual(stale_copy, b.copies);
+    try std.testing.expectEqual(@as(usize, 0), s.frameRotation().?.recurrent_current_slot);
+
+    try s.reset();
+    try s.beginMode(4, false, .full_or_zero);
+    try complete(&s, &.{ 1, 2, 3, 4 });
+    try s.prepareRecurrentCommit(4);
     b.fail_copy = true;
     try std.testing.expectError(error.PlantedCopy, s.keep(4));
     try std.testing.expectEqual(@as(usize, 0), s.frameRotation().?.recurrent_current_slot);

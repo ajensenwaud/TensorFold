@@ -74,6 +74,7 @@ pub fn planOpen(
     c: *const cfg.Config,
     o: admission.Options,
     want_loops: usize,
+    frame_rotation: bool,
     p: *cfg.Problem,
 ) !?Plan {
     var discovered = cascade_w.discover(a, io, dir, c.root, o.hc_cascade) catch |err| {
@@ -87,6 +88,7 @@ pub fn planOpen(
     };
     errdefer if (discovered) |*d| d.deinit(a);
     const d = discovered orelse return null;
+    try @import("frame_rotation.zig").rejectHcCascade(frame_rotation, true, p);
     if (want_loops > 1) return p.reject("hc_cascade cannot combine with --loops > 1");
     if (comptime !@hasDecl(G, "loadHcCascade")) return p.reject("hc_cascade requires Metal backend");
     const adp = d.adapter;

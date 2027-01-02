@@ -84,6 +84,49 @@ test "Qwen4 native serving engine: frame rotation refuses a UTQ pack by name and
     }
 }
 
+test "Qwen4 native serving engine: frame rotation refuses loop schedules, HC Cascade and paged KV by name" {
+    const sys = @import("sys");
+    const pages_name = "TF_QWEN4_KV_PAGES";
+    const old_pages: ?[:0]u8 = if (std.c.getenv(pages_name)) |v| try a.dupeSentinel(u8, std.mem.span(v), 0) else null;
+    defer {
+        if (old_pages) |v| {
+            _ = sys.env.setenv(pages_name, v.ptr, 1);
+            a.free(v);
+        } else _ = sys.env.unsetenv(pages_name);
+    }
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "config.json", .data = @import("expert_pool_fixture.zig").config });
+    const path = try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    defer a.free(path);
+    const Case = struct { loops: ?u32 = null, cascade: bool = false, pages: bool = false, on: []const u8, off: ?[]const u8 };
+    for ([_]Case{
+        .{ .loops = 2, .on = "TF_QWEN4_GDN_FRAME_ROTATION is unsupported with loop4hc schedules", .off = "loop4hc sidecar missing" },
+        .{ .pages = true, .on = "TF_QWEN4_GDN_FRAME_ROTATION is not integrated with TF_QWEN4_KV_PAGES", .off = null },
+        .{ .cascade = true, .on = "TF_QWEN4_GDN_FRAME_ROTATION is unsupported with HC Cascade", .off = "hc_cascade requires Metal backend" },
+    }) |case| {
+        if (case.pages) _ = sys.env.setenv(pages_name, "16", 1) else _ = sys.env.unsetenv(pages_name);
+        if (case.cascade) {
+            try tmp.dir.createDirPath(t.io, "hc_cascade");
+            try tmp.dir.writeFile(t.io, .{ .sub_path = "hc_cascade/hc_cascade_v40_qwen4_35b_fp32.safetensors", .data = "unread" });
+        }
+        for ([_]@import("frame_rotation.zig").Policy{ .enabled, .disabled }) |policy| {
+            var b: n.B = .{};
+            var p: cfg.Problem = .{};
+            if (E.open(a, t.io, path, &b, .{ .capacity = 32, .window = 16, .streams = 1, .budget = std.math.maxInt(u64), .loops = case.loops, .frame_rotation = policy }, &p, n.Loader{})) |e| {
+                e.close() catch {};
+                return error.Qwen4RefusalFixtureOpened;
+            } else |err| {
+                if (policy == .enabled) {
+                    try t.expectEqual(error.UnsupportedQwen4, err);
+                    try t.expectEqualStrings(case.on, p.name());
+                } else if (case.off) |want| try t.expectEqualStrings(want, p.name()) else try t.expect(!std.mem.eql(u8, case.on, p.name()));
+            }
+            try t.expectEqual(@as(usize, 0), b.held);
+        }
+    }
+}
+
 test "Qwen4 native numeric: loaded nonzero weights and actual packed graph match independent f64 nodes" {
     var f = try Fixture.open();
     defer f.deinit();

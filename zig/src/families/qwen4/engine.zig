@@ -96,6 +96,7 @@ pub fn Engine(comptime G: type) type {
                 (if (o.loops) |req| @as(usize, req) else d.adapter.default_passes)
             else
                 (if (o.loops) |req| @as(usize, req) else (bundle_passes orelse 1));
+            try frame_rotation.rejectLoopSchedule(split_gdn, want_passes, p);
             if (want_passes > 1 and discovered == null) return p.reject("loop4hc sidecar missing");
             const LoopPlan = struct {
                 adapter: @import("loop4hc_config.zig").Adapter,
@@ -123,10 +124,8 @@ pub fn Engine(comptime G: type) type {
                 const s_bytes = try @import("loop4hc_forward.zig").scratchBytes(&e.c, adp, num_passes, try admission.maxBatchRows(o));
                 break :blk .{ .adapter = adp, .schedule = schedule, .layout = layout, .num_passes = num_passes, .weight_bytes = w_bytes, .scratch_bytes = s_bytes };
             } else null;
-            try frame_rotation.rejectLoopSchedule(split_gdn, want_passes, p);
-            var hc_plan = try cascade_fwd.planOpen(G, a, io, dir, &e.c, o, want_passes, p);
+            var hc_plan = try cascade_fwd.planOpen(G, a, io, dir, &e.c, o, want_passes, split_gdn, p);
             defer if (hc_plan) |*hp| hp.deinit(a);
-            try frame_rotation.rejectHcCascade(split_gdn, hc_plan != null, p);
             const use_utq = e.c.quant.mode == .utq;
             const use_exl3 = e.c.quant.mode == .exl3;
             const use_tfp6 = if (@hasDecl(G, "usesTfp6")) !fitq_marked and !use_exl3 and !use_utq and e.c.experts > 0 and G.usesTfp6(a, io, dir) else false;
