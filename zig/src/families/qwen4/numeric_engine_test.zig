@@ -63,6 +63,27 @@ pub const Fixture = struct {
         return out;
     }
 };
+test "Qwen4 native serving engine: frame rotation refuses a UTQ pack by name and off leaves its checks unchanged" {
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const pack = @import("expert_pool_fixture.zig").config;
+    const at = comptime std.mem.indexOf(u8, pack, "\"quantization_config\"").?;
+    const text = pack[0..at] ++ "\"quantization_config\":{\"quant_method\":\"utq\",\"format\":\"utq.v1\"}}";
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "config.json", .data = text });
+    const path = try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    defer a.free(path);
+    const refusal = "TF_QWEN4_GDN_FRAME_ROTATION is unsupported with UTQ packs";
+    for ([_]@import("frame_rotation.zig").Policy{ .enabled, .disabled }) |policy| {
+        var b: n.B = .{};
+        var p: cfg.Problem = .{};
+        if (E.open(a, t.io, path, &b, .{ .capacity = 32, .window = 16, .streams = 1, .budget = std.math.maxInt(u64), .frame_rotation = policy }, &p, n.Loader{})) |e| {
+            e.close() catch {};
+            return error.Qwen4UtqFixtureOpened;
+        } else |_| try t.expectEqual(policy == .enabled, std.mem.eql(u8, refusal, p.name()));
+        try t.expectEqual(@as(usize, 0), b.held);
+    }
+}
+
 test "Qwen4 native numeric: loaded nonzero weights and actual packed graph match independent f64 nodes" {
     var f = try Fixture.open();
     defer f.deinit();

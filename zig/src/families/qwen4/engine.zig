@@ -78,6 +78,7 @@ pub fn Engine(comptime G: type) type {
             e.c = try cfg.parse(a, e.config_text, p);
             e.stage = .config;
             const split_gdn = try frame_rotation.resolveEngine(G, o.frame_rotation, p);
+            try frame_rotation.rejectUtq(split_gdn, e.c.quant.mode == .utq, p);
             e.o.frame_rotation_metrics = try frame_rotation.resolveMetrics(G, o.frame_rotation, o.frame_rotation_metrics, p);
             _ = try admission.check(&e.c, G.kind, p);
             try admission.checkBackendExl3(G.kind, b, &e.c, p);
@@ -122,10 +123,10 @@ pub fn Engine(comptime G: type) type {
                 const s_bytes = try @import("loop4hc_forward.zig").scratchBytes(&e.c, adp, num_passes, try admission.maxBatchRows(o));
                 break :blk .{ .adapter = adp, .schedule = schedule, .layout = layout, .num_passes = num_passes, .weight_bytes = w_bytes, .scratch_bytes = s_bytes };
             } else null;
-            try @import("frame_rotation.zig").rejectLoopSchedule(split_gdn, want_passes, p);
+            try frame_rotation.rejectLoopSchedule(split_gdn, want_passes, p);
             var hc_plan = try cascade_fwd.planOpen(G, a, io, dir, &e.c, o, want_passes, p);
             defer if (hc_plan) |*hp| hp.deinit(a);
-            try @import("frame_rotation.zig").rejectHcCascade(split_gdn, hc_plan != null, p);
+            try frame_rotation.rejectHcCascade(split_gdn, hc_plan != null, p);
             const use_utq = e.c.quant.mode == .utq;
             const use_exl3 = e.c.quant.mode == .exl3;
             const use_tfp6 = if (@hasDecl(G, "usesTfp6")) !fitq_marked and !use_exl3 and !use_utq and e.c.experts > 0 and G.usesTfp6(a, io, dir) else false;

@@ -24,6 +24,8 @@ test "Qwen4 CUDA frame rotation: unsupported shared layouts and schedules refuse
     try rotation.rejectPagedKv(true, "000", &problem);
     try rotation.rejectLoopSchedule(false, 4, &problem);
     try rotation.rejectHcCascade(false, true, &problem);
+    try rotation.rejectUtq(false, true, &problem);
+    try rotation.rejectUtq(true, false, &problem);
     try std.testing.expectError(error.UnsupportedQwen4, rotation.rejectPagedKv(true, "4", &problem));
     try std.testing.expectEqualStrings("TF_QWEN4_GDN_FRAME_ROTATION is not integrated with TF_QWEN4_KV_PAGES", problem.name());
     try std.testing.expectError(error.UnsupportedQwen4, rotation.rejectPagedKv(true, "1", &problem));
@@ -33,4 +35,6 @@ test "Qwen4 CUDA frame rotation: unsupported shared layouts and schedules refuse
     try std.testing.expectEqualStrings("TF_QWEN4_GDN_FRAME_ROTATION is unsupported with loop4hc schedules", problem.name());
     try std.testing.expectError(error.UnsupportedQwen4, rotation.rejectHcCascade(true, true, &problem));
     try std.testing.expectEqualStrings("TF_QWEN4_GDN_FRAME_ROTATION is unsupported with HC Cascade", problem.name());
+    try std.testing.expectError(error.UnsupportedQwen4, rotation.rejectUtq(true, true, &problem));
+    try std.testing.expectEqualStrings("TF_QWEN4_GDN_FRAME_ROTATION is unsupported with UTQ packs", problem.name());
 }

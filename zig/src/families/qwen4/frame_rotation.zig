@@ -49,6 +49,10 @@ pub fn rejectHcCascade(enabled: bool, cascade_present: bool, problem: *cfg.Probl
     if (enabled and cascade_present) return problem.reject("TF_QWEN4_GDN_FRAME_ROTATION is unsupported with HC Cascade");
 }
 
+pub fn rejectUtq(enabled: bool, utq: bool, problem: *cfg.Problem) !void {
+    if (enabled and utq) return problem.reject("TF_QWEN4_GDN_FRAME_ROTATION is unsupported with UTQ packs");
+}
+
 pub fn resolveEngine(comptime G: type, policy: Policy, problem: *cfg.Problem) !bool {
     if (comptime G.kind == .cuda and @hasDecl(G, "supportsGdnFrameRotation")) {
         const process = environment.Process{};

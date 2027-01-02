@@ -24,8 +24,8 @@ The new native adapters use the existing engine API, lane host, prompt cache and
 The standalone Qwen4 CUDA engine has an experimental split, rotating FP32 GDN state path behind
 `TF_QWEN4_GDN_FRAME_ROTATION=1`; it is default-off and is not qualified for checkpoint-level parity or performance.
 Admission reserves projection storage for the maximum configured verification window. It allocates lazily on the first
-multi-row arbitrary-prefix verify, then stays resident until engine teardown. Split tracing, Qwen4 KV pages, loop4hc
-schedules and HC Cascade are refused until their layouts are integrated and qualified. The setting is read only by this
+multi-row arbitrary-prefix verify, then stays resident until engine teardown. Split tracing, UTQ packs, Qwen4 KV pages,
+loop4hc schedules and HC Cascade are refused until their layouts are integrated and qualified. The setting is read only by this
 Qwen4 engine. Flash Next state ownership remains on its existing route.
 Full-or-zero prefill avoids projection allocation, but still uses the existing non-recurrent row frames and CUDA prefill
 window. This work does not remove that restriction; reducing those frames is a separate integration with #6553.

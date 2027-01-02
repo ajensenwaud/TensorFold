@@ -259,7 +259,7 @@ pub fn steps(b: *std.Build, parent: *std.Build.Step) void {
     backward.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{ "Qwen4 QSA backward:", "Qwen4 living backward:" } })).step);
     const device_host = b.step("test-qwen4-device-host", "The full native device gate under numeric host instruments and refusal controls");
     device_host.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"Qwen4 device gate:"} })).step);
-    device_host.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"Qwen4 native serving engine: CUDA rotation environment"} })).step);
+    device_host.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{"Qwen4 native serving engine:"} })).step);
     const reference_step = b.step("test-qwen4-reference-host", "Qwen4 reference precision, rotary inputs and queued capture fault controls");
     reference_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = m, .filters = &.{ "Qwen4 rotary table:", "Qwen4 node capture:", "Qwen4 device gate: Metal profile preserves" } })).step);
     const cuda_exact = b.step("test-qwen4-cuda-exact-host", "CUDA probability stores and merge retain exact native graph logits without a device");
