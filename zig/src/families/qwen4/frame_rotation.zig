@@ -64,11 +64,6 @@ pub fn resolveEngine(comptime G: type, policy: Policy, problem: *cfg.Problem) !b
     return false;
 }
 
-pub fn rejectUnsupported(enabled: bool, passes: usize, cascade_present: bool, problem: *cfg.Problem) !void {
-    try rejectLoopSchedule(enabled, passes, problem);
-    try rejectHcCascade(enabled, cascade_present, problem);
-}
-
 pub fn layoutFor(
     config: *const cfg.Config,
     capacity: usize,

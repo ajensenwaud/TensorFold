@@ -54,10 +54,6 @@ pub const Layout = struct {
     pub fn of(c: *const cfg.Config, capacity: usize) !Layout {
         return ofMode(c, capacity, false);
     }
-    /// CUDA keeps recurrent FP32 frames in a rotating pair and bounds rollback projections to the state window.
-    pub fn ofCuda(c: *const cfg.Config, capacity: usize) !Layout {
-        return ofModeWindow(c, capacity, true, 16);
-    }
     pub fn ofMode(c: *const cfg.Config, capacity: usize, separate_recurrent: bool) !Layout {
         return ofModeWindow(c, capacity, separate_recurrent, 0);
     }
