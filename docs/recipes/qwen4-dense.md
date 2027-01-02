@@ -108,6 +108,8 @@ layouts, it can also check 102 scored cases (plus two warmups) over two distinct
 count in a 16-row window. It reads a resident reference before committing a split verification, then checks the
 committed logical state and subsequent decode. CUDA events bracket the ordinary keep call; the times include replay
 and commit when replay is required.
+The [receipt page](../receipts/qwen4-gdn-frame-rotation/README.md) gives the comparison with `main` and the MTP
+admission check at a fixed memory budget.
 
 ```sh
 zig build compile-qwen4-cuda-device -Dnvcc=/usr/local/cuda/bin/nvcc -Dsm=120
